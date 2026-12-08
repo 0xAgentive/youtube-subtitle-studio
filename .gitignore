@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+
+# Build artifacts and distribution
+dist/
+release/
+out/
+build/
+.vite/
+*.tsbuildinfo
+
+# Executable binaries acquired by script
+resources/bin/win32-x64/*.exe
+!resources/bin/win32-x64/.gitkeep
+resources/BINARY_LOCK.rollback.json
+.staging/
+
+# User databases, cookies, auth browser profiles & personal exports
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+user_cookies/
+auth_profile/
+cookies.txt
+*.cookie
+*.cookies.txt
+SUBTITLES/
+
+# Environment and secrets
+.env
+.env.*
+
+# OS, logs, test outputs and temporary files
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.temp/
+.cache/
+coverage/
+test-results/
+playwright-report/
+.playwright-mcp/

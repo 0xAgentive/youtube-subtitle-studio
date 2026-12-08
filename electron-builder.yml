@@ -1,0 +1,46 @@
+appId: com.subtitlestudio.app
+productName: Subtitle Studio
+directories:
+  output: release
+  buildResources: resources
+
+npmRebuild: false
+
+files:
+  - dist/**
+  - package.json
+  - node_modules/better-sqlite3/**
+
+extraResources:
+  - from: resources/bin/win32-x64
+    to: resources/bin/win32-x64
+    filter:
+      - '**/*'
+  - from: resources/BINARY_LOCK.json
+    to: resources/BINARY_LOCK.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  executableName: Subtitle Studio
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Subtitle Studio
+
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
+
+asar: true
+asarUnpack:
+  - '**/node_modules/better-sqlite3/**'

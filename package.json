@@ -1,0 +1,73 @@
+{
+  "name": "youtube-subtitle-studio",
+  "version": "1.0.0",
+  "description": "Local-first desktop and web application for discovering, batch-extracting, normalizing, and full-text searching YouTube and Notion subtitles.",
+  "license": "MIT",
+  "author": "0xAgentive",
+  "homepage": "https://github.com/0xAgentive/youtube-subtitle-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/0xAgentive/youtube-subtitle-studio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/0xAgentive/youtube-subtitle-studio/issues"
+  },
+  "keywords": [
+    "youtube",
+    "subtitles",
+    "transcripts",
+    "yt-dlp",
+    "electron",
+    "react",
+    "sqlite",
+    "fts5",
+    "local-first",
+    "notion"
+  ],
+  "private": true,
+  "type": "module",
+  "main": "dist/main/index.js",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
+    "better-sqlite3": "13.0.3"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test packages/*/tests/*.test.ts",
+    "test:integration": "node --experimental-strip-types --test tests/integration/*.test.ts",
+    "test:faults": "node --experimental-strip-types --test tests/faults/*.test.ts",
+    "test:e2e": "playwright test",
+    "test:a11y": "playwright test tests/e2e/accessibility.spec.ts",
+    "verify:binaries": "node scripts/verify-binaries.mjs",
+    "upgrade:ytdlp": "node --experimental-strip-types scripts/acquire-binaries.mjs --ytdlp-only --ytdlp-latest",
+    "package:win": "electron-builder --win --x64",
+    "verify:package": "node scripts/verify-package.mjs",
+    "verify:privacy": "node scripts/verify-privacy.mjs",
+    "serve:web": "node --experimental-strip-types scripts/serve-web.mjs --service=server.js",
+    "web": "node scripts/web-watcher.mjs --open",
+    "start": "npm run web",
+    "shortcut:desktop": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "electron": "44.2.0",
+    "electron-builder": "26.15.3",
+    "electron-vite": "5.0.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.6",
+    "vitest": "5.0.0"
+  }
+}

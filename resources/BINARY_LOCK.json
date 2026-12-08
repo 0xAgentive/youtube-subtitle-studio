@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "status": "verified",
+  "generatedAt": "2026-12-06T10:00:36.116Z",
+  "binaries": [
+    {
+      "id": "yt-dlp",
+      "version": "2026.12.06",
+      "commit": "master",
+      "platform": "win32",
+      "arch": "x64",
+      "assetUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
+      "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+      "sizeBytes": 23634477,
+      "licenseFiles": [
+        "COPYING.txt",
+        "THIRD_PARTY_LICENSES.txt"
+      ]
+    },
+    {
+      "id": "deno",
+      "version": "2.9.6",
+      "commit": "e518fbd",
+      "platform": "win32",
+      "arch": "x64",
+      "assetUrl": "https://github.com/denoland/deno/releases/download/v2.9.6/deno-x86_64-pc-windows-msvc.zip",
+      "sha256": "2ff9493dfa356be2975f477025ea770088e9e9cb2c83d983236d13561b96b7a6",
+      "sizeBytes": 97316640,
+      "licenseFiles": [
+        "LICENSE.md"
+      ]
+    }
+  ]
+}

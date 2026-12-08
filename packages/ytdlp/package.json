@@ -1,0 +1,17 @@
+{
+  "name": "@subtitle-studio/ytdlp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@subtitle-studio/contracts": "*",
+    "@subtitle-studio/core": "*"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  }
+}
