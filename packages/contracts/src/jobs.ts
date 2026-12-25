@@ -62,6 +62,7 @@ export interface JobSummary {
   totalItems: number;
   completedItems: number;
   failedItems: number;
+  skippedItems?: number;
   outputDirectory: string;
   taskRevision: number;
   playlistTitle?: string | null;
@@ -74,6 +75,7 @@ export interface JobSummary {
   isCollectionSource?: boolean;
   cookieRecoveryAttempts?: number;
   lastErrorCode?: string | null;
+  cooldownUntil?: string | null;
 }
 
 export interface JobDetail extends JobSummary {

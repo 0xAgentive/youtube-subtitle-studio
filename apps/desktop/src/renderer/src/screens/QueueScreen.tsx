@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext.tsx';
-import type { JobSummary, JobDetail } from '@subtitle-studio/contracts';
+import type { JobSummary, JobDetail, JobItemSummary } from '@subtitle-studio/contracts';
 
 function formatLanguagePriority(langs?: string[]): string {
   if (!langs || langs.length === 0) return 'RU';
@@ -26,6 +26,13 @@ function formatCompactDateTime(iso?: string | null): { date: string; time: strin
   return { date: `${dd}.${mm}`, time: `${hh}:${min}`, full: d.toLocaleString() };
 }
 
+function formatCooldownTime(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()) || d.getTime() <= Date.now()) return null;
+  return d.toTimeString().slice(0, 8);
+}
+
 function isCookieActionableError(
   errorCode?: string | null,
   errorMessage?: string | null,
@@ -45,9 +52,90 @@ function isCookieActionableError(
     return true;
   }
   if (code === 'NO_SUBTITLES' || lower.includes('no_subtitles')) {
+    if (lower.includes('субтитры видео на языке') || lower.includes('доступны только языки')) {
+      return false;
+    }
     return !hasValidCookies;
   }
   return false;
+}
+
+type ErrorDisposition = 'permanent' | 'auth' | 'retryable';
+
+function getErrorDisposition(
+  errorCode?: string | null,
+  errorMessage?: string | null,
+  hasValidCookies = false,
+  cookieRecoveryAttempts = 0
+): ErrorDisposition {
+  const code = (errorCode || '').toUpperCase();
+  const lower = `${errorCode || ''} ${errorMessage || ''}`.toLowerCase();
+
+  if (
+    code === 'VIDEO_UNAVAILABLE' ||
+    code === 'INVALID_SOURCE' ||
+    code === 'GEO_RESTRICTED' ||
+    code === 'PARSE_FAILED' ||
+    code === 'FILESYSTEM' ||
+    code === 'DEPENDENCY_MISSING'
+  ) {
+    return 'permanent';
+  }
+  if (
+    lower.includes('субтитры видео на языке') ||
+    lower.includes('доступны только языки')
+  ) {
+    return 'permanent';
+  }
+  if (code === 'NO_SUBTITLES' || lower.includes('no_subtitles')) {
+    if (!hasValidCookies && cookieRecoveryAttempts < 2) return 'auth';
+    return 'permanent';
+  }
+  if (isCookieActionableError(errorCode, errorMessage, hasValidCookies, cookieRecoveryAttempts)) {
+    return 'auth';
+  }
+  return 'retryable';
+}
+
+function getShortErrorTag(errorCode: string | null | undefined, t: (key: string) => string): string {
+  switch ((errorCode || '').toUpperCase()) {
+    case 'NO_SUBTITLES':
+      return t('errors.tagNoSubtitles');
+    case 'VIDEO_UNAVAILABLE':
+      return t('errors.tagVideoUnavailable');
+    case 'GEO_RESTRICTED':
+      return t('errors.tagGeoRestricted');
+    case 'INVALID_SOURCE':
+      return t('errors.tagInvalidSource');
+    case 'RATE_LIMITED':
+      return t('errors.tagRateLimited');
+    case 'NETWORK':
+    case 'TIMEOUT':
+      return t('errors.tagNetwork');
+    case 'BOT_CHECK':
+    case 'AUTH_REQUIRED':
+      return t('errors.tagAuth');
+    case 'PARSE_FAILED':
+      return t('errors.tagParseFailed');
+    default:
+      return t('errors.tagUnknown');
+  }
+}
+
+function getCleanItemReason(
+  errorCode: string | null | undefined,
+  errorMessage: string | null | undefined,
+  formatFallback: (code?: string | null, msg?: string | null) => string
+): string {
+  const raw = (errorMessage || '').trim();
+  if (raw.includes(' | ')) {
+    const detail = raw.split(' | ').slice(1).join(' | ').trim();
+    if (detail) return detail;
+  }
+  if (raw && !/^error\./i.test(raw)) {
+    return raw;
+  }
+  return formatFallback(errorCode, errorMessage);
 }
 
 export const QueueScreen: React.FC = () => {
@@ -61,6 +149,8 @@ export const QueueScreen: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [acquiringCookiesJobId, setAcquiringCookiesJobId] = useState<string | null>(null);
   const [syncingJobId, setSyncingJobId] = useState<string | null>(null);
+  const [expandedProblemsJobIds, setExpandedProblemsJobIds] = useState<Record<string, boolean>>({});
+  const [expandedSkippedJobIds, setExpandedSkippedJobIds] = useState<Record<string, boolean>>({});
 
   const formatErrorMessage = useCallback(
     (errorCode?: string | null, errorMessage?: string | null, recoveryAttempts = 0): string => {
@@ -134,7 +224,10 @@ export const QueueScreen: React.FC = () => {
             setJobs(res.jobs);
 
             const activeJobs = res.jobs.filter(
-              (j) => ['running', 'paused', 'queued', 'failed', 'partial'].includes(j.state) || j.failedItems > 0
+              (j) =>
+                ['running', 'paused', 'queued', 'failed', 'partial'].includes(j.state) ||
+                j.failedItems > 0 ||
+                (j.skippedItems ?? 0) > 0
             );
             if (activeJobs.length > 0) {
               const results = await Promise.allSettled(
@@ -243,6 +336,21 @@ export const QueueScreen: React.FC = () => {
         showToast(
           locale === 'en' ? 'Retry started' : 'Повтор запущен',
           locale === 'en' ? `Retrying ${res.retriedCount} item(s).` : `Перезапущено ${res.retriedCount} элементов.`
+        );
+        fetchJobs();
+      }
+    } catch (err) {
+      if (!reportRpcError(err)) showToast(t('common.error'), (err as Error).message, true);
+    }
+  };
+
+  const handleSkipItems = async (jobId: string, itemIds?: string[]) => {
+    try {
+      if (window.subtitleStudio?.skipItems) {
+        const res = await window.subtitleStudio.skipItems({ jobId, itemIds });
+        showToast(
+          t('queue.skippedToastTitle'),
+          t('queue.skippedToastDesc', { count: res.skippedCount })
         );
         fetchJobs();
       }
@@ -479,7 +587,12 @@ export const QueueScreen: React.FC = () => {
             const detail = activeJobDetails[job.id];
             const currentItem = detail?.items.find((i) => ['running', 'normalizing', 'exporting'].includes(i.status));
             const failedItems = detail?.items.filter((i) => i.status === 'failed') || [];
-            const percent = job.totalItems > 0 ? Math.round((job.completedItems / job.totalItems) * 100) : 0;
+            const skippedItems = detail?.items.filter((i) => i.status === 'skipped') || [];
+            const skippedCount = Math.max(job.skippedItems ?? 0, skippedItems.length);
+            const processedCount = job.completedItems + skippedCount;
+            const completedPercent = job.totalItems > 0 ? Math.round((job.completedItems / job.totalItems) * 100) : 0;
+            const skippedPercent = job.totalItems > 0 ? Math.round((skippedCount / job.totalItems) * 100) : 0;
+            const percent = job.totalItems > 0 ? Math.min(100, Math.round((processedCount / job.totalItems) * 100)) : 0;
 
             const folderPath = job.outputDirectory || detail?.spec.outputDirectory;
             const rawTitle = job.firstItemTitle || detail?.items?.[0]?.title;
@@ -494,15 +607,20 @@ export const QueueScreen: React.FC = () => {
             const targetLink = job.sourceUrl || detail?.spec.sourceUrls[0];
             const firstFailed = failedItems[0];
             const recoveryAttempts = job.cookieRecoveryAttempts ?? detail?.cookieRecoveryAttempts ?? 0;
-            const canAcquireCookiesForError = firstFailed
-              ? isCookieActionableError(
-                  firstFailed.errorCode,
-                  firstFailed.errorMessage,
-                  Boolean(cookieStatus?.hasAuth),
-                  recoveryAttempts
-                )
-              : false;
 
+            const classifiedFailed: Array<{ item: JobItemSummary; disposition: ErrorDisposition }> = failedItems.map((item) => ({
+              item,
+              disposition: getErrorDisposition(item.errorCode, item.errorMessage, Boolean(cookieStatus?.hasAuth), recoveryAttempts),
+            }));
+            const permanentFailedItems = classifiedFailed.filter((x) => x.disposition === 'permanent').map((x) => x.item);
+            const authFailedItems = classifiedFailed.filter((x) => x.disposition === 'auth').map((x) => x.item);
+            const retryableFailedItems = classifiedFailed.filter((x) => x.disposition === 'retryable').map((x) => x.item);
+            const canAcquireCookiesForError = authFailedItems.length > 0;
+            const isPermanentOnly = failedItems.length > 0 && permanentFailedItems.length === failedItems.length;
+            const problemsExpanded = Boolean(expandedProblemsJobIds[job.id]);
+            const skippedExpanded = Boolean(expandedSkippedJobIds[job.id]);
+
+            const cooldownUntilTime = formatCooldownTime(job.cooldownUntil || detail?.cooldownUntil);
             const lastRunIso = job.completedAt || job.startedAt || job.updatedAt || job.createdAt;
             const lastRun = formatCompactDateTime(lastRunIso);
             const lastSync = formatCompactDateTime(job.lastSyncedAt || detail?.lastSyncedAt);
@@ -613,17 +731,7 @@ export const QueueScreen: React.FC = () => {
                           minWidth: 230,
                         }}
                       >
-                        {isCollection && (
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      disabled={syncingJobId === job.id || job.state === 'running'}
-                      onClick={() => handleSyncJob(job.id)}
-                    >
-                      {syncingJobId === job.id ? t('queue.syncingNewVideos') : t('queue.syncNewVideos')}
-                    </button>
-                  )}
-                  {folderPath && (
+                        {folderPath && (
                           <button
                             type="button"
                             onClick={() => {
@@ -648,21 +756,11 @@ export const QueueScreen: React.FC = () => {
                             {t('queue.openFolderMenu')}
                           </button>
                         )}
-                        {job.state === 'paused' && job.lastErrorCode === 'RATE_LIMITED' && (
-                  <div className="inline-alert">
-                    <span className="alert-icon">⏳</span>
-                    <div style={{ flex: 1 }}>
-                      <strong>{t('queue.autoPausedRateLimitTitle')}</strong>
-                      <p>{t('queue.autoPausedRateLimitDesc')}</p>
-                    </div>
-                  </div>
-                )}
-
-                {failedItems.length > 0 && (
+                {retryableFailedItems.length > 0 && (
                           <button
                             type="button"
                             onClick={() => {
-                              handleRetryFailed(job.id, failedItems.map((i) => i.id));
+                              handleRetryFailed(job.id, retryableFailedItems.map((i) => i.id));
                               setActiveMenuJobId(null);
                             }}
                             style={{
@@ -680,7 +778,32 @@ export const QueueScreen: React.FC = () => {
                               color: 'var(--text)',
                             }}
                           >
-                            {t('queue.retryErrors', { count: failedItems.length })}
+                            {t('queue.retryErrors', { count: retryableFailedItems.length })}
+                          </button>
+                        )}
+                        {permanentFailedItems.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSkipItems(job.id, permanentFailedItems.map((i) => i.id));
+                              setActiveMenuJobId(null);
+                            }}
+                            style={{
+                              width: '100%',
+                              textAlign: 'left',
+                              padding: '8px 12px',
+                              border: 0,
+                              background: 'transparent',
+                              cursor: 'pointer',
+                              borderRadius: 8,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 12,
+                              color: 'var(--warning)',
+                            }}
+                          >
+                            {t('queue.skipUnresolvable', { count: permanentFailedItems.length })}
                           </button>
                         )}
                         {(job.sourceUrl || detail?.spec.sourceUrls?.length) && (
@@ -755,11 +878,18 @@ export const QueueScreen: React.FC = () => {
                 </div>
 
                 <div className="job-progress">
-                  <div className="progress-track tall">
-                    <span style={{ width: `${percent}%` }} />
+                  <div className="progress-track tall progress-track-dual">
+                    <span className="progress-fill-done" style={{ width: `${completedPercent}%` }} />
+                    {skippedPercent > 0 && (
+                      <span className="progress-fill-skipped" style={{ width: `${skippedPercent}%` }} />
+                    )}
                   </div>
                   <div className="progress-labels">
-                    <span>{t('queue.progressSummary', { done: job.completedItems, total: job.totalItems })}</span>
+                    <span>
+                      {skippedCount > 0
+                        ? t('queue.progressWithSkipped', { done: job.completedItems, total: job.totalItems, skipped: skippedCount })
+                        : t('queue.progressSummary', { done: job.completedItems, total: job.totalItems })}
+                    </span>
                     <span>{percent}%</span>
                   </div>
                 </div>
@@ -775,6 +905,16 @@ export const QueueScreen: React.FC = () => {
                   </div>
                 )}
 
+                {job.state === 'running' && cooldownUntilTime && (
+                  <div className="inline-alert">
+                    <span className="alert-icon">⏳</span>
+                    <div style={{ flex: 1 }}>
+                      <strong>{t('queue.cooldownActiveTitle')}</strong>
+                      <p>{t('queue.cooldownActiveDesc', { time: cooldownUntilTime })}</p>
+                    </div>
+                  </div>
+                )}
+
                 {job.state === 'paused' && job.lastErrorCode === 'RATE_LIMITED' && (
                   <div className="inline-alert">
                     <span className="alert-icon">⏳</span>
@@ -786,32 +926,197 @@ export const QueueScreen: React.FC = () => {
                 )}
 
                 {failedItems.length > 0 && (
-                  <div className="inline-alert">
-                    <span className="alert-icon">!</span>
-                    <div style={{ flex: 1 }}>
-                      <strong>{t('queue.errorInVideos', { count: failedItems.length })}</strong>
-                      <p>{formatErrorMessage(firstFailed.errorCode, firstFailed.errorMessage, recoveryAttempts)}</p>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      {canAcquireCookiesForError && (
+                  <div className={`error-triage-panel ${isPermanentOnly ? 'permanent-only' : ''}`}>
+                    <div className="triage-top">
+                      <span className={`alert-icon ${isPermanentOnly ? 'permanent' : ''}`}>
+                        {isPermanentOnly ? '⊘' : '!'}
+                      </span>
+                      <div className="triage-body">
+                        <div className="triage-header">
+                          <strong>{t('queue.errorInVideos', { count: failedItems.length })}</strong>
+                          <div className="triage-pills">
+                            {permanentFailedItems.length > 0 && (
+                              <span className="triage-pill permanent">
+                                {t('queue.nonRetryableBadge', { count: permanentFailedItems.length })}
+                              </span>
+                            )}
+                            {authFailedItems.length > 0 && (
+                              <span className="triage-pill auth">
+                                {t('queue.authBadge', { count: authFailedItems.length })}
+                              </span>
+                            )}
+                            {retryableFailedItems.length > 0 && (
+                              <span className="triage-pill retryable">
+                                {t('queue.retryableBadge', { count: retryableFailedItems.length })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p>
+                          {isPermanentOnly
+                            ? t('queue.permanentOnlySummary')
+                            : permanentFailedItems.length > 0
+                              ? t('queue.mixedErrorsSummary', {
+                                  permanent: permanentFailedItems.length,
+                                  retryable: retryableFailedItems.length + authFailedItems.length,
+                                })
+                              : formatErrorMessage(firstFailed.errorCode, firstFailed.errorMessage, recoveryAttempts)}
+                        </p>
+                      </div>
+                      <div className="triage-actions">
+                        {canAcquireCookiesForError && (
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            disabled={acquiringCookiesJobId === job.id}
+                            onClick={() => handleAcquireCookiesAndRetry(job.id, authFailedItems.map((i) => i.id))}
+                          >
+                            {acquiringCookiesJobId === job.id ? t('queue.acquiringInBrowser') : t('queue.acquireCookiesAndRetry')}
+                          </button>
+                        )}
+                        {retryableFailedItems.length > 0 && (
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            onClick={() => handleRetryFailed(job.id, retryableFailedItems.map((i) => i.id))}
+                          >
+                            {t('queue.retryTempCount', { count: retryableFailedItems.length })}
+                          </button>
+                        )}
+                        {permanentFailedItems.length > 0 && (
+                          <button
+                            className="secondary-button triage-skip-btn"
+                            type="button"
+                            onClick={() => handleSkipItems(job.id, permanentFailedItems.map((i) => i.id))}
+                          >
+                            {t('queue.skipUnresolvable', { count: permanentFailedItems.length })}
+                          </button>
+                        )}
                         <button
-                          className="secondary-button"
+                          className="text-button triage-toggle-btn"
                           type="button"
-                          disabled={acquiringCookiesJobId === job.id}
-                          onClick={() => handleAcquireCookiesAndRetry(job.id, failedItems.map((i) => i.id))}
-                          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                          onClick={() =>
+                            setExpandedProblemsJobIds((prev) => ({ ...prev, [job.id]: !prev[job.id] }))
+                          }
                         >
-                          {acquiringCookiesJobId === job.id ? t('queue.acquiringInBrowser') : t('queue.acquireCookiesAndRetry')}
+                          {problemsExpanded
+                            ? t('queue.hideProblemsList')
+                            : t('queue.showProblemsList', { count: failedItems.length })}
                         </button>
-                      )}
-                      <button
-                        className="secondary-button"
-                        type="button"
-                        onClick={() => handleRetryFailed(job.id, failedItems.map((i) => i.id))}
-                      >
-                        {t('queue.retryCountBtn', { count: failedItems.length })}
-                      </button>
+                      </div>
                     </div>
+
+                    {problemsExpanded && (
+                      <div className="problem-items-list">
+                        {classifiedFailed.map(({ item, disposition }) => {
+                          const watchUrl = `https://www.youtube.com/watch?v=${item.videoId}`;
+                          const reason = getCleanItemReason(item.errorCode, item.errorMessage, (c, m) =>
+                            formatErrorMessage(c, m, recoveryAttempts)
+                          );
+                          return (
+                            <div key={item.id} className="problem-item-row">
+                              <div className="problem-item-meta">
+                                <div className="problem-item-title-row">
+                                  <a
+                                    href={watchUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="problem-item-link"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      openExternalUrl(watchUrl);
+                                    }}
+                                  >
+                                    {item.title} ↗
+                                  </a>
+                                  <span className={`problem-tag ${disposition}`}>
+                                    {getShortErrorTag(item.errorCode, t)}
+                                  </span>
+                                  {disposition === 'permanent' && (
+                                    <span className="problem-tag-muted">{t('queue.retryNotHelpful')}</span>
+                                  )}
+                                </div>
+                                <small className="problem-item-reason">{reason}</small>
+                              </div>
+                              <div className="problem-item-actions">
+                                <button
+                                  className="secondary-button problem-action-btn"
+                                  type="button"
+                                  onClick={() => handleSkipItems(job.id, [item.id])}
+                                >
+                                  {t('queue.skipItem')}
+                                </button>
+                                <button
+                                  className="text-button problem-action-btn"
+                                  type="button"
+                                  onClick={() => handleRetryFailed(job.id, [item.id])}
+                                >
+                                  {t('common.repeat')}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {skippedItems.length > 0 && (
+                  <div className="skipped-summary-bar">
+                    <button
+                      type="button"
+                      className="skipped-summary-toggle"
+                      onClick={() =>
+                        setExpandedSkippedJobIds((prev) => ({ ...prev, [job.id]: !prev[job.id] }))
+                      }
+                    >
+                      <span>⊘ {t('queue.skippedSummaryBar', { count: skippedItems.length })}</span>
+                      <span>{skippedExpanded ? '▴' : '▾'}</span>
+                    </button>
+                    {skippedExpanded && (
+                      <div className="problem-items-list compact">
+                        {skippedItems.map((item) => {
+                          const watchUrl = `https://www.youtube.com/watch?v=${item.videoId}`;
+                          const reason = getCleanItemReason(item.errorCode, item.errorMessage, (c, m) =>
+                            formatErrorMessage(c, m, recoveryAttempts)
+                          );
+                          return (
+                            <div key={item.id} className="problem-item-row">
+                              <div className="problem-item-meta">
+                                <div className="problem-item-title-row">
+                                  <a
+                                    href={watchUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="problem-item-link"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      openExternalUrl(watchUrl);
+                                    }}
+                                  >
+                                    {item.title} ↗
+                                  </a>
+                                  <span className="problem-tag permanent">
+                                    {getShortErrorTag(item.errorCode, t)}
+                                  </span>
+                                </div>
+                                <small className="problem-item-reason">{reason}</small>
+                              </div>
+                              <div className="problem-item-actions">
+                                <button
+                                  className="secondary-button problem-action-btn"
+                                  type="button"
+                                  onClick={() => handleRetryFailed(job.id, [item.id])}
+                                >
+                                  {t('queue.restoreAndRetry')}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 

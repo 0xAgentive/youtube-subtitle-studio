@@ -23,7 +23,7 @@ const TRANSITIONS: Record<JobState, ReadonlySet<JobState>> = {
   paused: new Set(['queued', 'running', 'cancelled']),
   partial: new Set(['queued', 'completed', 'cancelled']),
   completed: new Set([]),
-  failed: new Set(['queued', 'cancelled']),
+  failed: new Set(['queued', 'completed', 'cancelled']),
   cancelled: new Set([]),
 };
 

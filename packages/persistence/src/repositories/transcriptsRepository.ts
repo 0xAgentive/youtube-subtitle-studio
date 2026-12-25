@@ -30,56 +30,92 @@ export class TranscriptsRepository {
   upsertTranscript(input: SaveTranscriptInput): void {
     const now = new Date().toISOString();
     const upsertTx = this.db.transaction(() => {
-      this.db.prepare(`
-        INSERT INTO transcripts (
-          id, video_id, language_code, subtitle_kind, title, channel,
-          playlist_title, playlist_id,
-          source_url, cue_count, duration_ms, plain_text, cue_json,
-          raw_file_path, raw_sha256, normalized_file_path, normalized_sha256, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(video_id, language_code, subtitle_kind) DO UPDATE SET
-          title = excluded.title,
-          channel = excluded.channel,
-          playlist_title = COALESCE(excluded.playlist_title, transcripts.playlist_title),
-          playlist_id = COALESCE(excluded.playlist_id, transcripts.playlist_id),
-          source_url = excluded.source_url,
-          cue_count = excluded.cue_count,
-          duration_ms = excluded.duration_ms,
-          plain_text = excluded.plain_text,
-          cue_json = excluded.cue_json,
-          raw_file_path = excluded.raw_file_path,
-          raw_sha256 = excluded.raw_sha256,
-          normalized_file_path = excluded.normalized_file_path,
-          normalized_sha256 = excluded.normalized_sha256,
-          created_at = excluded.created_at
-      `).run(
-        input.id,
-        input.videoId,
-        input.languageCode,
-        input.subtitleKind,
-        input.title,
-        input.channel || null,
-        input.playlistTitle || null,
-        input.playlistId || null,
-        input.sourceUrl,
-        input.cueCount,
-        input.durationMs || null,
-        input.plainText,
-        input.cueJson,
-        input.rawFilePath || null,
-        input.rawSha256 || null,
-        input.normalizedFilePath || null,
-        input.normalizedSha256 || null,
-        now
-      );
+      const existingByNaturalKey = this.db.prepare(`
+        SELECT id FROM transcripts
+        WHERE video_id = ? AND language_code = ? AND subtitle_kind = ?
+        LIMIT 1
+      `).get(input.videoId, input.languageCode, input.subtitleKind) as { id: string } | undefined;
 
-      // FTS5 update: remove any previous entry for this transcript_id to prevent duplicates
-      this.db.prepare('DELETE FROM transcript_fts WHERE transcript_id = ?').run(input.id);
+      const existing = existingByNaturalKey || (this.db.prepare(`
+        SELECT id FROM transcripts WHERE id = ? LIMIT 1
+      `).get(input.id) as { id: string } | undefined);
+
+      let effectiveId = input.id;
+      if (existing) {
+        effectiveId = existing.id;
+        this.db.prepare(`
+          UPDATE transcripts SET
+            subtitle_kind = ?,
+            title = ?,
+            channel = ?,
+            playlist_title = COALESCE(?, playlist_title),
+            playlist_id = COALESCE(?, playlist_id),
+            source_url = ?,
+            cue_count = ?,
+            duration_ms = ?,
+            plain_text = ?,
+            cue_json = ?,
+            raw_file_path = ?,
+            raw_sha256 = ?,
+            normalized_file_path = ?,
+            normalized_sha256 = ?,
+            created_at = ?
+          WHERE id = ?
+        `).run(
+          input.subtitleKind,
+          input.title,
+          input.channel || null,
+          input.playlistTitle || null,
+          input.playlistId || null,
+          input.sourceUrl,
+          input.cueCount,
+          input.durationMs || null,
+          input.plainText,
+          input.cueJson,
+          input.rawFilePath || null,
+          input.rawSha256 || null,
+          input.normalizedFilePath || null,
+          input.normalizedSha256 || null,
+          now,
+          effectiveId
+        );
+      } else {
+        this.db.prepare(`
+          INSERT INTO transcripts (
+            id, video_id, language_code, subtitle_kind, title, channel,
+            playlist_title, playlist_id,
+            source_url, cue_count, duration_ms, plain_text, cue_json,
+            raw_file_path, raw_sha256, normalized_file_path, normalized_sha256, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          input.id,
+          input.videoId,
+          input.languageCode,
+          input.subtitleKind,
+          input.title,
+          input.channel || null,
+          input.playlistTitle || null,
+          input.playlistId || null,
+          input.sourceUrl,
+          input.cueCount,
+          input.durationMs || null,
+          input.plainText,
+          input.cueJson,
+          input.rawFilePath || null,
+          input.rawSha256 || null,
+          input.normalizedFilePath || null,
+          input.normalizedSha256 || null,
+          now
+        );
+      }
+
+      // FTS5 update: remove any previous entry for effectiveId to prevent duplicates
+      this.db.prepare('DELETE FROM transcript_fts WHERE transcript_id = ?').run(effectiveId);
       this.db.prepare(`
         INSERT INTO transcript_fts (transcript_id, title, plain_text, channel)
         VALUES (?, ?, ?, ?)
       `).run(
-        input.id,
+        effectiveId,
         input.title,
         input.plainText,
         input.channel || ''

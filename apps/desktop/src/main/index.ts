@@ -67,6 +67,7 @@ async function createWindow(): Promise<BrowserWindow> {
     jsRuntimePath: paths.denoPath,
     cookiesFile: getEffectiveCookiesFile(initialSettings.network.cookieFile, paths.cookiesDir),
     proxyUrl: getEffectiveProxy(initialSettings.network.proxyUrl),
+    defaultConcurrency: initialSettings.engine.concurrency || 1,
   });
 
   const preloadPath = [

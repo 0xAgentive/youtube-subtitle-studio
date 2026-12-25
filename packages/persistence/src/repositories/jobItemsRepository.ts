@@ -167,9 +167,30 @@ export class JobItemsRepository {
           error_code = NULL,
           error_message_redacted = NULL,
           updated_at = ?
-      WHERE id = ? AND state = 'failed'
+      WHERE id = ? AND state IN ('failed', 'skipped')
     `).run(new Date().toISOString(), itemId);
     return res.changes > 0;
+  }
+
+  markItemsSkipped(jobId: string, itemIds?: string[]): number {
+    const now = new Date().toISOString();
+    if (Array.isArray(itemIds) && itemIds.length > 0) {
+      const placeholders = itemIds.map(() => '?').join(', ');
+      const res = this.db.prepare(`
+        UPDATE job_items
+        SET state = 'skipped',
+            updated_at = ?
+        WHERE job_id = ? AND state = 'failed' AND id IN (${placeholders})
+      `).run(now, jobId, ...itemIds);
+      return Number(res.changes || 0);
+    }
+    const res = this.db.prepare(`
+      UPDATE job_items
+      SET state = 'skipped',
+          updated_at = ?
+      WHERE job_id = ? AND state = 'failed'
+    `).run(now, jobId);
+    return Number(res.changes || 0);
   }
 
   retryFailedItems(jobId: string): number {

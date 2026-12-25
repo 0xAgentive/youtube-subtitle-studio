@@ -100,7 +100,7 @@ async function main() {
   const manifest = {
     schemaVersion: 1,
     appName: 'Subtitle Studio',
-    version: '1.0.0',
+    version: '1.1.0',
     generatedAt: new Date().toISOString(),
     platform: 'win32-x64',
     engineLockSha256: lock.binaries.find((b) => b.id === 'yt-dlp')?.sha256,

@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, rm } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
 import { existsSync, readdirSync } from 'node:fs';
 import {
   parseVtt,
@@ -7,9 +8,15 @@ import {
   generateItemExports,
   computeSha256,
   safeFilename,
+  selectBestSubtitleTrack,
+  selectTranslatedFallbackTrack,
+  detectScriptLanguageMatch,
+  type YtDlpSubtitleMetadata,
+  type SelectedSubtitleTrack,
   logger,
 } from '@subtitle-studio/core';
 import {
+  buildProbeArgs,
   buildSubtitleArgs,
   runYtDlp,
   classifyYtDlpError,
@@ -63,6 +70,241 @@ export interface ProcessItemResult {
   captionKind?: 'manual' | 'automatic' | 'translated';
   error?: ClassifiedError;
   errorMessage?: string;
+  rateLimitScope?: 'global' | 'translation';
+}
+
+interface DirectSubtitleDownloadResult {
+  ok: boolean;
+  statusCode: number;
+  content: string;
+  errorMessage?: string;
+}
+
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+async function downloadSubtitleUrl(
+  url: string,
+  options: { proxyUrl?: string; signal?: AbortSignal; timeoutMs?: number }
+): Promise<DirectSubtitleDownloadResult> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  if (options.signal?.aborted) {
+    return { ok: false, statusCode: 0, content: '', errorMessage: 'aborted' };
+  }
+
+  if (options.proxyUrl) {
+    const maxSec = String(Math.max(5, Math.ceil(timeoutMs / 1000)));
+    return new Promise<DirectSubtitleDownloadResult>((resolve) => {
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const proc = spawn(
+        'curl.exe',
+        ['-sSL', '--max-time', maxSec, '-A', DEFAULT_USER_AGENT, '-w', '\n__HTTP_STATUS__:%{http_code}', '-x', options.proxyUrl!, url],
+        { shell: false, windowsHide: true }
+      );
+
+      const finish = (res: DirectSubtitleDownloadResult) => {
+        if (settled) return;
+        settled = true;
+        if (options.signal && onAbort) {
+          options.signal.removeEventListener('abort', onAbort);
+        }
+        resolve(res);
+      };
+
+      const onAbort = () => {
+        try {
+          proc.kill();
+        } catch {}
+        finish({ ok: false, statusCode: 0, content: '', errorMessage: 'aborted' });
+      };
+
+      if (options.signal) {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      proc.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      proc.on('error', (err) => {
+        finish({ ok: false, statusCode: 0, content: '', errorMessage: err.message });
+      });
+      proc.on('close', (code) => {
+        const marker = '\n__HTTP_STATUS__:';
+        const idx = stdout.lastIndexOf(marker);
+        let statusCode = 0;
+        let body = stdout;
+        if (idx >= 0) {
+          statusCode = parseInt(stdout.slice(idx + marker.length).trim(), 10) || 0;
+          body = stdout.slice(0, idx);
+        }
+        if (code === 0 && statusCode >= 200 && statusCode < 300) {
+          finish({ ok: true, statusCode, content: body });
+        } else {
+          finish({
+            ok: false,
+            statusCode,
+            content: body,
+            errorMessage: stderr.trim() || `HTTP Error ${statusCode || code}`,
+          });
+        }
+      });
+    });
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  const onParentAbort = () => controller.abort(new Error('aborted'));
+  if (options.signal) {
+    options.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  try {
+    const response = await fetch(url, {
+      headers: { 'User-Agent': DEFAULT_USER_AGENT },
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      return {
+        ok: false,
+        statusCode: response.status,
+        content: text,
+        errorMessage: `HTTP Error ${response.status}: ${response.statusText}`,
+      };
+    }
+    return { ok: true, statusCode: response.status, content: text };
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: 0,
+      content: '',
+      errorMessage: (err as Error).message || 'fetch_failed',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onParentAbort);
+    }
+  }
+}
+
+async function fetchSelectedTrackToTemp(
+  selected: SelectedSubtitleTrack,
+  params: ProcessItemParams,
+  tempJobDir: string
+): Promise<
+  | { ok: true; filePath: string }
+  | {
+      ok: false;
+      error: ClassifiedError;
+      combinedOutput: string;
+      rateLimitScope?: 'global' | 'translation';
+    }
+> {
+  const { videoId, sourceUrl, executablePath } = params;
+  const directTarget = join(tempJobDir, `${videoId}.${selected.effectiveLanguage}.${selected.ext}`);
+
+  const direct = await downloadSubtitleUrl(selected.url, {
+    proxyUrl: params.proxyUrl,
+    signal: params.signal,
+    timeoutMs: 30_000,
+  });
+
+  if (params.signal?.aborted) {
+    return {
+      ok: false,
+      error: { code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' },
+      combinedOutput: 'Extraction cancelled by user',
+    };
+  }
+
+  if (direct.ok && (direct.content.includes('WEBVTT') || direct.content.includes('-->'))) {
+    await writeFile(directTarget, direct.content, 'utf8');
+    return { ok: true, filePath: directTarget };
+  }
+
+  if (direct.statusCode === 429) {
+    const scope: 'global' | 'translation' = selected.isTranslatedFallback ? 'translation' : 'global';
+    return {
+      ok: false,
+      error: { code: 'RATE_LIMITED', retryable: true, userMessageKey: 'error.rate_limited' },
+      combinedOutput: `HTTP Error 429: Too Many Requests (${selected.trackKey})`,
+      rateLimitScope: scope,
+    };
+  }
+
+  logger.warn(
+    'WORKER',
+    `[${videoId}] Прямая загрузка дорожки ${selected.trackKey} не удалась (${direct.errorMessage || `status ${direct.statusCode}`}), fallback через yt-dlp...`
+  );
+
+  const fallbackArgs = buildSubtitleArgs({
+    sourceUrl,
+    outputDirectory: tempJobDir,
+    languages: [selected.trackKey],
+    includeManual: selected.captionKind === 'manual',
+    includeAutomatic: selected.captionKind !== 'manual',
+    subtitleFormat: selected.ext,
+    cookiesFile: params.cookiesFile,
+    cookiesFromBrowser: params.cookiesFromBrowser,
+    proxyUrl: params.proxyUrl,
+    jsRuntimePath: params.jsRuntimePath,
+  });
+
+  const runResult = await runYtDlp(executablePath, fallbackArgs, {
+    cwd: tempJobDir,
+    signal: params.signal,
+    timeoutMs: 90_000,
+  });
+
+  if (params.signal?.aborted) {
+    return {
+      ok: false,
+      error: { code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' },
+      combinedOutput: 'Extraction cancelled by user',
+    };
+  }
+
+  if (runResult.exitCode !== 0) {
+    const combinedOutput = `${runResult.stderr || ''}\n${runResult.stdout || ''}`.trim();
+    const classified = runResult.error || classifyYtDlpError(combinedOutput || 'process_failed');
+    return {
+      ok: false,
+      error: classified,
+      combinedOutput,
+      rateLimitScope:
+        classified.code === 'RATE_LIMITED'
+          ? (selected.isTranslatedFallback ? 'translation' : 'global')
+          : undefined,
+    };
+  }
+
+  if (existsSync(tempJobDir)) {
+    const files = readdirSync(tempJobDir);
+    const exactMatch = files.find(
+      (f) => f.includes(`.${selected.trackKey}.`) && (f.endsWith('.vtt') || f.endsWith('.srt'))
+    );
+    const anySub = exactMatch || files.find((f) => f.endsWith('.vtt') || f.endsWith('.srt'));
+    if (anySub) {
+      return { ok: true, filePath: join(tempJobDir, anySub) };
+    }
+  }
+
+  const combinedOutput = `${runResult.stderr || ''}\n${runResult.stdout || ''}`.trim();
+  const classified = classifyYtDlpError(combinedOutput || 'no_subtitles');
+  return {
+    ok: false,
+    error: classified,
+    combinedOutput,
+    rateLimitScope:
+      classified.code === 'RATE_LIMITED'
+        ? (selected.isTranslatedFallback ? 'translation' : 'global')
+        : undefined,
+  };
 }
 
 export async function processJobItem(
@@ -83,201 +325,144 @@ export async function processJobItem(
 
   const baseName = safeFilename(title || videoId);
 
-  // 2. Resolve actual languages for download
-  let effectiveLanguages = spec.languagePriority;
+  const failItem = async (
+    classified: ClassifiedError,
+    detailRaw: string,
+    rateLimitScope?: 'global' | 'translation'
+  ): Promise<ProcessItemResult> => {
+    const detail = formatErrorDetailRedacted(classified.userMessageKey, detailRaw);
+    logger.warn('WORKER', `Сбой выгрузки [${videoId}] (${classified.code}): ${detail}`);
+    itemsRepo.updateItem(itemId, {
+      state: 'failed',
+      errorCode: classified.code,
+      errorMessageRedacted: detail,
+    });
+    await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
+    return {
+      success: false,
+      error: classified,
+      errorMessage: detailRaw || classified.userMessageKey,
+      rateLimitScope,
+    };
+  };
 
-  // If 'all' (original language mode), probe the video to find its original language
-  if (effectiveLanguages.length === 1 && effectiveLanguages[0] === 'all') {
-    logger.info('WORKER', `[${videoId}] Определение оригинального языка видео...`);
-    try {
-      const probeArgs = [
-        '--no-config', '--no-color',
-        '--skip-download', '--no-playlist',
-        '--dump-single-json',
-        ...(params.cookiesFromBrowser ? ['--cookies-from-browser', params.cookiesFromBrowser] : params.cookiesFile ? ['--cookies', params.cookiesFile] : []),
-        ...(params.proxyUrl ? ['--proxy', params.proxyUrl] : []),
-        sourceUrl,
-      ];
-      const probeResult = await runYtDlp(executablePath, probeArgs, {
-        signal: params.signal,
-      });
-      if (probeResult.stdout) {
-        try {
-          const meta = JSON.parse(probeResult.stdout) as Record<string, unknown>;
-          const videoLang = typeof meta.language === 'string' && meta.language.length > 0
-            ? meta.language
-            : null;
-          // Also check which manual subtitles are available
-          const subtitles = meta.subtitles as Record<string, unknown> | undefined;
-          const availableManualLangs = subtitles ? Object.keys(subtitles) : [];
-
-          if (videoLang && availableManualLangs.includes(videoLang)) {
-            effectiveLanguages = [videoLang];
-            logger.info('WORKER', `[${videoId}] Оригинальный язык: ${videoLang}`);
-          } else if (availableManualLangs.length > 0) {
-            // Fallback: use the first available manual subtitle language
-            effectiveLanguages = [availableManualLangs[0]];
-            logger.info('WORKER', `[${videoId}] Язык видео "${videoLang}" не найден в субтитрах, используем первый доступный: ${availableManualLangs[0]}`);
-          } else {
-            // No manual subs — try auto-generated
-            const autoCaptions = meta.automatic_captions as Record<string, unknown> | undefined;
-            const autoLangs = autoCaptions ? Object.keys(autoCaptions) : [];
-            if (videoLang && autoLangs.includes(videoLang)) {
-              effectiveLanguages = [videoLang];
-              logger.info('WORKER', `[${videoId}] Оригинальный язык (авто): ${videoLang}`);
-            } else if (videoLang) {
-              effectiveLanguages = [videoLang];
-              logger.info('WORKER', `[${videoId}] Используем язык видео: ${videoLang}`);
-            } else {
-              effectiveLanguages = ['en'];
-              logger.warn('WORKER', `[${videoId}] Не удалось определить оригинальный язык, fallback: en`);
-            }
-          }
-        } catch {
-          logger.warn('WORKER', `[${videoId}] Не удалось распарсить метаданные, fallback: en`);
-          effectiveLanguages = ['en'];
-        }
-      }
-    } catch (err) {
-      logger.warn('WORKER', `[${videoId}] Probe для языка не удался: ${(err as Error).message}, fallback: en`);
-      effectiveLanguages = ['en'];
-    }
-  }
-
-  // 3. Build subtitle args
-  const includeManual = spec.automaticPolicy !== 'only';
-  const includeAutomatic = spec.manualPolicy !== 'only';
-
-  const captionKind: 'manual' | 'automatic' | 'translated' =
-    !includeManual && includeAutomatic ? 'automatic' : 'manual';
-
-  const args = buildSubtitleArgs({
+  // 2. Single-pass metadata extraction to inspect native vs tlang= URLs deterministically
+  const probeArgs = buildProbeArgs({
     sourceUrl,
-    outputDirectory: tempJobDir,
-    languages: effectiveLanguages,
-    includeManual,
-    includeAutomatic,
-    subtitleFormat: 'vtt',
+    collection: false,
     cookiesFile: params.cookiesFile,
     cookiesFromBrowser: params.cookiesFromBrowser,
     proxyUrl: params.proxyUrl,
     jsRuntimePath: params.jsRuntimePath,
   });
 
-  // 3. Spawn child process
-  const runResult = await runYtDlp(executablePath, args, {
-    cwd: tempJobDir,
+  const probeResult = await runYtDlp(executablePath, probeArgs, {
     signal: params.signal,
+    timeoutMs: 90_000,
   });
 
   if (params.signal?.aborted) {
-    itemsRepo.updateItem(itemId, {
-      state: 'failed',
-      errorCode: 'CANCELLED',
-      errorMessageRedacted: 'Extraction cancelled by user',
-    });
-    await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
-    return {
-      success: false,
-      error: { code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' },
-    };
+    return failItem({ code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' }, 'Extraction cancelled by user');
   }
 
-  // Fail closed if yt-dlp returned a nonzero exit code (W01, W07)
-  if (runResult.exitCode !== 0) {
-    const combinedOutput = `${runResult.stderr || ''}\n${runResult.stdout || ''}`.trim();
-    const classified = runResult.error || classifyYtDlpError(combinedOutput || 'process_failed');
-    const detail = formatErrorDetailRedacted(classified.userMessageKey, combinedOutput);
-    logger.warn('WORKER', `Сбой выгрузки [${videoId}] (exit ${runResult.exitCode}): ${detail}`);
-    itemsRepo.updateItem(itemId, {
-      state: 'failed',
-      errorCode: classified.code,
-      errorMessageRedacted: detail,
-    });
-    await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
-    return {
-      success: false,
-      error: classified,
-      errorMessage: combinedOutput || classified.userMessageKey,
-    };
+  if (probeResult.exitCode !== 0) {
+    const combinedOutput = `${probeResult.stderr || ''}\n${probeResult.stdout || ''}`.trim();
+    const classified = probeResult.error || classifyYtDlpError(combinedOutput || 'probe_failed');
+    return failItem(classified, combinedOutput || classified.userMessageKey);
   }
 
-  // 4. Find downloaded subtitle file in temp directory
-  let foundFile: string | null = null;
-  let detectedLang: string = spec.languagePriority[0] || 'ru';
-
-  if (existsSync(tempJobDir)) {
-    const files = readdirSync(tempJobDir);
-    // Find best match according to languagePriority order
-    for (const lang of spec.languagePriority) {
-      const match = files.find((f) => f.includes(`.${lang}.`) && (f.endsWith('.vtt') || f.endsWith('.srt')));
-      if (match) {
-        foundFile = join(tempJobDir, match);
-        detectedLang = lang;
-        break;
-      }
-    }
-    // Fallback to any downloaded subtitle file in temp
-    if (!foundFile) {
-      const anySub = files.find((f) => f.endsWith('.vtt') || f.endsWith('.srt'));
-      if (anySub) {
-        foundFile = join(tempJobDir, anySub);
-        const langMatch = anySub.match(/\.([a-z]{2,3}(?:-[a-zA-Z0-9_-]+)?)\.(?:vtt|srt)$/i);
-        if (langMatch) detectedLang = langMatch[1];
-      }
-    }
+  let meta: YtDlpSubtitleMetadata;
+  try {
+    const jsonLine = probeResult.stdout.trim();
+    if (!jsonLine) throw new Error('empty_metadata_json');
+    const parsed = JSON.parse(jsonLine) as YtDlpSubtitleMetadata;
+    meta = { ...parsed, title: parsed.title || title };
+  } catch (err) {
+    const combinedOutput = `${probeResult.stderr || ''}\n${(err as Error).message}`.trim();
+    return failItem(
+      { code: 'PARSE_FAILED', retryable: false, userMessageKey: 'error.parse_failed' },
+      combinedOutput
+    );
   }
 
-  // If no subtitle file was downloaded, record error
-  if (!foundFile) {
-    const combinedOutput = `${runResult.stderr || ''}\n${runResult.stdout || ''}`.trim();
-    const classified = classifyYtDlpError(combinedOutput || 'no_subtitles');
-    const detail = formatErrorDetailRedacted(classified.userMessageKey, combinedOutput);
-    logger.warn('WORKER', `Сбой выгрузки [${videoId}]: ${detail} (${classified.code})`);
-    itemsRepo.updateItem(itemId, {
-      state: 'failed',
-      errorCode: classified.code,
-      errorMessageRedacted: detail,
-    });
-    await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
-    return {
-      success: false,
-      error: classified,
-      errorMessage: combinedOutput || classified.userMessageKey,
-    };
+  // 3. Select best native (non-tlang=) track
+  const selection = selectBestSubtitleTrack(meta, {
+    languagePriority: spec.languagePriority,
+    manualPolicy: spec.manualPolicy,
+    automaticPolicy: spec.automaticPolicy,
+    translationFallback: spec.translationFallback,
+  });
+
+  if (!selection.selected) {
+    const availText = selection.availableNativeLanguages.length > 0
+      ? selection.availableNativeLanguages.join(', ')
+      : 'none';
+    const detail = `Доступны только языки: ${availText} (нет нативных субтитров для: ${spec.languagePriority.join(', ')})`;
+    return failItem({ code: 'NO_SUBTITLES', retryable: false, userMessageKey: 'error.no_subtitles' }, detail);
   }
+
+  let activeTrack: SelectedSubtitleTrack = selection.selected;
+  let fetchResult = await fetchSelectedTrackToTemp(activeTrack, params, tempJobDir);
+  if (!fetchResult.ok) {
+    return failItem(fetchResult.error, fetchResult.combinedOutput, fetchResult.rateLimitScope);
+  }
+
+  let foundFile = fetchResult.filePath;
+  let detectedLang = activeTrack.effectiveLanguage;
+  let captionKind: 'manual' | 'automatic' | 'translated' = activeTrack.captionKind;
 
   if (params.signal?.aborted) {
-    itemsRepo.updateItem(itemId, {
-      state: 'failed',
-      errorCode: 'CANCELLED',
-      errorMessageRedacted: 'Extraction cancelled by user',
-    });
-    await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
-    return {
-      success: false,
-      error: { code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' },
-    };
+    return failItem({ code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' }, 'Extraction cancelled by user');
   }
 
-  // 5. Normalizing state
+  // 4. Normalizing state & optional script verification for mislabeled *-orig tracks
   itemsRepo.updateItem(itemId, { state: 'normalizing' });
 
-  // Check abort right after advancing to normalizing (W08)
   if (params.signal?.aborted) {
-    itemsRepo.updateItem(itemId, {
-      state: 'failed',
-      errorCode: 'CANCELLED',
-      errorMessageRedacted: 'Extraction cancelled by user',
-    });
-    await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
-    return {
-      success: false,
-      error: { code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' },
-    };
+    return failItem({ code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' }, 'Extraction cancelled by user');
   }
 
-  const rawContent = await readFile(foundFile, 'utf8');
+  let rawContent = await readFile(foundFile, 'utf8');
+
+  if (activeTrack.needsLanguageContentCheck) {
+    const targetLanguages = activeTrack.targetLanguages || spec.languagePriority;
+    const scriptMatch = detectScriptLanguageMatch(rawContent, targetLanguages);
+    if (scriptMatch.matched) {
+      detectedLang = scriptMatch.matchedLanguage || activeTrack.effectiveLanguage;
+      logger.info(
+        'WORKER',
+        `[${videoId}] Подтверждён язык текста "${detectedLang}" в дорожке ${activeTrack.trackKey} (cyr=${(scriptMatch.cyrillicRatio * 100).toFixed(0)}%, lat=${(scriptMatch.latinRatio * 100).toFixed(0)}%)`
+      );
+    } else if (spec.translationFallback.enabled) {
+      const translatedTrack = selectTranslatedFallbackTrack(meta, {
+        languagePriority: spec.languagePriority,
+        manualPolicy: spec.manualPolicy,
+        automaticPolicy: spec.automaticPolicy,
+        translationFallback: spec.translationFallback,
+      });
+      if (!translatedTrack) {
+        const detail = `Субтитры видео на языке "${activeTrack.effectiveLanguage}", а не "${spec.languagePriority.join(', ')}"`;
+        return failItem({ code: 'NO_SUBTITLES', retryable: false, userMessageKey: 'error.no_subtitles' }, detail);
+      }
+      await rm(foundFile, { force: true }).catch(() => {});
+      activeTrack = translatedTrack;
+      fetchResult = await fetchSelectedTrackToTemp(activeTrack, params, tempJobDir);
+      if (!fetchResult.ok) {
+        return failItem(
+          fetchResult.error,
+          fetchResult.combinedOutput,
+          fetchResult.error.code === 'RATE_LIMITED' ? 'translation' : fetchResult.rateLimitScope
+        );
+      }
+      foundFile = fetchResult.filePath;
+      detectedLang = activeTrack.effectiveLanguage;
+      captionKind = activeTrack.captionKind;
+      rawContent = await readFile(foundFile, 'utf8');
+    } else {
+      const detail = `Субтитры видео на языке "${activeTrack.effectiveLanguage}", а не "${spec.languagePriority.join(', ')}"`;
+      return failItem({ code: 'NO_SUBTITLES', retryable: false, userMessageKey: 'error.no_subtitles' }, detail);
+    }
+  }
 
   // Parse and validate cues — MUST fail closed if 0 valid cues (W02)
   const parsedCues = parseVtt(rawContent);
@@ -352,7 +537,6 @@ export async function processJobItem(
   for (const exp of exportFiles) {
     const targetFile = exp.filename;
     const tempTarget = `${targetFile}.tmp`;
-    const { writeFile } = await import('node:fs/promises');
     await writeFile(tempTarget, exp.content, 'utf8');
     await rename(tempTarget, targetFile);
   }

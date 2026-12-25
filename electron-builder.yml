@@ -37,9 +37,10 @@ nsis:
   createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: Subtitle Studio
+  artifactName: YouTube-Subtitle-Studio-${version}-windows-x64-setup.${ext}
 
 portable:
-  artifactName: ${productName}-Portable-${version}.${ext}
+  artifactName: YouTube-Subtitle-Studio-${version}-windows-x64-portable.${ext}
 
 asar: true
 asarUnpack:

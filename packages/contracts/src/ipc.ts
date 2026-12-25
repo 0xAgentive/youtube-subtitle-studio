@@ -10,6 +10,7 @@ export const IPC_CHANNELS = {
   resumeJob: 'jobs:resume',
   cancelJob: 'jobs:cancel',
   retryItems: 'jobs:retry-items',
+  skipItems: 'jobs:skip-items',
   listJobs: 'jobs:list',
   getJob: 'jobs:get',
   searchLibrary: 'library:search',
@@ -148,6 +149,17 @@ export interface RetryItemsRequest {
   jobId: string;
   videoIds?: string[];
   itemIds?: string[];
+}
+
+export interface SkipItemsRequest {
+  jobId: string;
+  videoIds?: string[];
+  itemIds?: string[];
+}
+
+export interface SkipItemsResponse {
+  skippedCount: number;
+  jobState: string;
 }
 
 export interface TestProxyRequest {

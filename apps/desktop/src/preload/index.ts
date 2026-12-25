@@ -7,6 +7,8 @@ import {
   type StartJobRequest,
   type JobControlRequest,
   type RetryItemsRequest,
+  type SkipItemsRequest,
+  type SkipItemsResponse,
   type LibrarySearchRequest,
   type LibraryItemSummary,
   type TranscriptDetail,
@@ -31,6 +33,7 @@ export interface SubtitleStudioBridge {
   resumeJob(req: JobControlRequest): Promise<{ success: boolean; state: string }>;
   cancelJob(req: JobControlRequest): Promise<{ success: boolean; state: string }>;
   retryItems(req: RetryItemsRequest): Promise<{ retriedCount: number }>;
+  skipItems(req: SkipItemsRequest): Promise<SkipItemsResponse>;
   listJobs(page?: number, limit?: number): Promise<{ jobs: JobSummary[]; total: number }>;
   getJob(jobId: string): Promise<JobDetail | null>;
   searchLibrary(req: LibrarySearchRequest): Promise<{ items: LibraryItemSummary[]; total: number }>;
@@ -66,6 +69,7 @@ const api: SubtitleStudioBridge = {
   resumeJob: (req) => ipcRenderer.invoke(IPC_CHANNELS.resumeJob, req),
   cancelJob: (req) => ipcRenderer.invoke(IPC_CHANNELS.cancelJob, req),
   retryItems: (req) => ipcRenderer.invoke(IPC_CHANNELS.retryItems, req),
+  skipItems: (req) => ipcRenderer.invoke(IPC_CHANNELS.skipItems, req),
   listJobs: (page, limit) => ipcRenderer.invoke(IPC_CHANNELS.listJobs, { page, limit }),
   getJob: (jobId) => ipcRenderer.invoke(IPC_CHANNELS.getJob, { jobId }),
   searchLibrary: (req) => ipcRenderer.invoke(IPC_CHANNELS.searchLibrary, req),

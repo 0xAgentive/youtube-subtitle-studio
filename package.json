@@ -1,6 +1,6 @@
 {
   "name": "youtube-subtitle-studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first desktop and web application for discovering, batch-extracting, normalizing, and full-text searching YouTube and Notion subtitles.",
   "license": "MIT",
   "author": "0xAgentive",

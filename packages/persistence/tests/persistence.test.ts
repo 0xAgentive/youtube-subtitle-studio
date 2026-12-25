@@ -190,3 +190,112 @@ test('SettingsRepository persists and retrieves settings snapshot (AT-033)', () 
   assert.equal(updated.general.theme, 'dark');
   db.close();
 });
+
+test('TranscriptsRepository upsertTranscript updates legacy id without UNIQUE constraint error when subtitleKind changes', () => {
+  const db = openDatabase(':memory:');
+  const repo = new TranscriptsRepository(db);
+
+  repo.upsertTranscript({
+    id: 'transcript_vid_legacy_ru',
+    videoId: 'vid_legacy',
+    languageCode: 'ru',
+    subtitleKind: 'manual',
+    title: 'Legacy Title',
+    sourceUrl: 'https://youtube.com/watch?v=vid_legacy',
+    cueCount: 2,
+    plainText: 'старый текст',
+    cueJson: JSON.stringify([{ startMs: 0, endMs: 1000, text: 'старый текст' }]),
+  });
+
+  // Re-extracting same video & language with accurate subtitleKind 'automatic' and same id
+  repo.upsertTranscript({
+    id: 'transcript_vid_legacy_ru',
+    videoId: 'vid_legacy',
+    languageCode: 'ru',
+    subtitleKind: 'automatic',
+    title: 'Updated Title',
+    sourceUrl: 'https://youtube.com/watch?v=vid_legacy',
+    cueCount: 3,
+    plainText: 'обновлённый уникальный текст',
+    cueJson: JSON.stringify([{ startMs: 0, endMs: 1000, text: 'обновлённый уникальный текст' }]),
+  });
+
+  const detail = repo.getTranscriptByVideoId('vid_legacy');
+  assert.ok(detail);
+  assert.equal(detail.title, 'Updated Title');
+  assert.equal(detail.captionKind, 'automatic');
+  const rowCount = (db.prepare('SELECT COUNT(*) as c FROM transcripts WHERE video_id = ?').get('vid_legacy') as { c: number }).c;
+  assert.equal(rowCount, 1);
+
+  const ftsNew = repo.searchTranscripts('уникальный');
+  assert.equal(ftsNew.total, 1);
+  const ftsOld = repo.searchTranscripts('старый');
+  assert.equal(ftsOld.total, 0);
+
+  db.close();
+});
+
+test('JobsRepository.listJobs does not multiply item counts when a video has multiple transcripts', () => {
+  const db = openDatabase(':memory:');
+  const jobsRepo = new JobsRepository(db);
+  const itemsRepo = new JobItemsRepository(db);
+  const transcriptsRepo = new TranscriptsRepository(db);
+
+  jobsRepo.createJob({
+    id: 'job-fanout',
+    spec: {
+      schemaVersion: 1,
+      sourceUrls: ['https://youtube.com/watch?v=vid_dup'],
+      selectedVideoIds: ['vid_dup'],
+      selectionOrder: ['vid_dup'],
+      languagePriority: ['ru'],
+      manualPolicy: 'prefer',
+      automaticPolicy: 'fallback',
+      translationFallback: { enabled: false, targetLanguage: null },
+      formats: ['txt'],
+      combinedOutput: false,
+      includeTimestamps: false,
+      preserveSoundCues: true,
+      outputDirectory: 'C:/Test',
+      concurrency: 1,
+      engineLockSha256: 'sha-1',
+    },
+    sourceUrls: ['https://youtube.com/watch?v=vid_dup'],
+  });
+
+  itemsRepo.insertJobItems([
+    { id: 'it-dup', jobId: 'job-fanout', videoId: 'vid_dup', sourceUrl: 'https://youtube.com/watch?v=vid_dup', title: 'Initial Title', languageRequested: ['ru'] },
+  ]);
+  itemsRepo.updateItem('it-dup', { state: 'completed' });
+
+  transcriptsRepo.upsertTranscript({
+    id: 'tr_dup_1',
+    videoId: 'vid_dup',
+    languageCode: 'ru',
+    subtitleKind: 'manual',
+    title: 'First Transcript Title',
+    sourceUrl: 'https://youtube.com/watch?v=vid_dup',
+    cueCount: 1,
+    plainText: 'first',
+    cueJson: '[]',
+  });
+  transcriptsRepo.upsertTranscript({
+    id: 'tr_dup_2',
+    videoId: 'vid_dup',
+    languageCode: 'en',
+    subtitleKind: 'automatic',
+    title: 'Second Transcript Title',
+    sourceUrl: 'https://youtube.com/watch?v=vid_dup',
+    cueCount: 1,
+    plainText: 'second',
+    cueJson: '[]',
+  });
+
+  const listed = jobsRepo.listJobs(10, 0).jobs.find((j) => j.id === 'job-fanout');
+  assert.ok(listed);
+  assert.equal(listed.totalItems, 1);
+  assert.equal(listed.completedItems, 1);
+  assert.equal(listed.skippedItems, 0);
+
+  db.close();
+});

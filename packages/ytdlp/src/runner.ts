@@ -31,6 +31,22 @@ export function assertSafeArgs(args: string[]): void {
   }
 }
 
+export function killProcessTree(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {});
+    } catch {}
+  }
+  try {
+    child.kill();
+  } catch {}
+}
+
 export async function runYtDlp(
   executablePath: string,
   args: string[],
@@ -100,7 +116,7 @@ export async function runYtDlp(
     if (options.signal) {
       if (options.signal.aborted) {
         cleanup();
-        child.kill();
+        killProcessTree(child);
         return resolve({
           exitCode: 1,
           stdout: '',
@@ -110,7 +126,7 @@ export async function runYtDlp(
         });
       }
       onAbort = () => {
-        child.kill();
+        killProcessTree(child);
       };
       options.signal.addEventListener('abort', onAbort);
     }
@@ -118,7 +134,7 @@ export async function runYtDlp(
     if (options.timeoutMs && options.timeoutMs > 0) {
       timer = setTimeout(() => {
         timedOut = true;
-        child.kill();
+        killProcessTree(child);
       }, options.timeoutMs);
     }
 

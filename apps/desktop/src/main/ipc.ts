@@ -135,7 +135,7 @@ export function registerIpcHandlers(
         includeTimestamps: req.includeTimestamps,
         preserveSoundCues: req.preserveSoundCues,
         outputDirectory: req.outputDirectory,
-        concurrency: req.concurrency || 2,
+        concurrency: req.concurrency || repos.settings.getSettings().engine.concurrency || 1,
         engineLockSha256: 'pinned',
         baselineVideoIds: req.baselineVideoIds,
         syncCutoffDate: req.syncCutoffDate,
@@ -223,18 +223,68 @@ export function registerIpcHandlers(
     return { retriedCount: count };
   });
 
+  // 4b. jobs:skip-items
+  ipcMain.handle(IPC_CHANNELS.skipItems, async (event, payload) => {
+    if (!validateIpcSender(event)) throw new Error('unauthorized_ipc_sender');
+    const { jobId, itemIds, videoIds } = (payload as { jobId: string; itemIds?: string[]; videoIds?: string[] }) || {};
+    if (!jobId) throw new Error('missing_job_id');
+    let targetItemIds: string[] | undefined;
+    if (Array.isArray(itemIds) && itemIds.length > 0) {
+      targetItemIds = itemIds;
+    } else if (Array.isArray(videoIds) && videoIds.length > 0) {
+      const items = repos.items.getJobItems(jobId);
+      targetItemIds = videoIds
+        .map((vid) => items.find((i) => i.videoId === vid)?.id)
+        .filter((id): id is string => Boolean(id));
+      if (targetItemIds.length === 0) {
+        const cur = repos.jobs.findJobById(jobId);
+        return { skippedCount: 0, jobState: cur?.state || 'unknown' };
+      }
+    }
+    const skippedCount = repos.items.markItemsSkipped(jobId, targetItemIds);
+    const jobDetail = repos.jobs.findJobById(jobId);
+    let jobState = jobDetail?.state || 'unknown';
+    if (jobDetail) {
+      const hasPending = jobDetail.items.some((i) =>
+        ['queued', 'running', 'normalizing', 'exporting'].includes(i.status)
+      );
+      if (
+        jobDetail.failedItems === 0 &&
+        !hasPending &&
+        (jobDetail.state === 'partial' || jobDetail.state === 'failed')
+      ) {
+        const res = repos.jobs.updateJobState(jobId, jobDetail.taskRevision, 'completed');
+        if (res.updated) jobState = 'completed';
+      }
+    }
+    logger.info('JOBS', `Пропущено проблемных видео в задаче ${jobId}: ${skippedCount} (статус: ${jobState})`);
+    return { skippedCount, jobState };
+  });
+
   // 5. jobs:list, get
   ipcMain.handle(IPC_CHANNELS.listJobs, async (event, payload) => {
     if (!validateIpcSender(event)) throw new Error('unauthorized_ipc_sender');
     const { page = 1, limit = 50 } = (payload as { page?: number; limit?: number }) || {};
     const offset = (page - 1) * limit;
-    return repos.jobs.listJobs(limit, offset);
+    const listRes = repos.jobs.listJobs(limit, offset);
+    return {
+      ...listRes,
+      jobs: listRes.jobs.map((j) => ({
+        ...j,
+        cooldownUntil: scheduler.getJobRuntimeStatus(j.id)?.cooldownUntil ?? null,
+      })),
+    };
   });
 
   ipcMain.handle(IPC_CHANNELS.getJob, async (event, payload) => {
     if (!validateIpcSender(event)) throw new Error('unauthorized_ipc_sender');
     const { jobId } = payload as { jobId: string };
-    return repos.jobs.findJobById(jobId);
+    const job = repos.jobs.findJobById(jobId);
+    if (!job) return null;
+    return {
+      ...job,
+      cooldownUntil: scheduler.getJobRuntimeStatus(job.id)?.cooldownUntil ?? null,
+    };
   });
 
   // 6. library:search, getTranscript
@@ -310,6 +360,7 @@ export function registerIpcHandlers(
       cookiesFile: effectiveCookies,
       proxyUrl: effectiveProxy,
     });
+    scheduler.updateConcurrency(updated.engine.concurrency || 1);
     return updated;
   });
 
@@ -337,7 +388,7 @@ export function registerIpcHandlers(
     return {
       generatedAt: new Date().toISOString(),
       versions: {
-        appVersion: '1.0.0',
+        appVersion: '1.1.0',
         electronVersion: process.versions.electron || '44.2.0',
         chromiumVersion: process.versions.chrome || '152.0',
         nodeVersion: process.versions.node || '24.16.0',

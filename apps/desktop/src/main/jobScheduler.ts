@@ -24,6 +24,7 @@ export interface SchedulerOptions {
   cookiesFile?: string;
   cookiesFromBrowser?: string;
   proxyUrl?: string;
+  defaultConcurrency?: number;
   onCookieRecovery?: () => Promise<{ success: boolean; cookieFile?: string }>;
   interItemDelayMs?: number;
   rateLimitCooldownFn?: (consecutiveRateLimits: number) => number;
@@ -37,6 +38,7 @@ interface ActiveJobState {
   activeItemCount: number;
   activeItemIds: Set<string>;
   runningPromises: Set<Promise<unknown>>;
+  sleepWakers: Set<() => void>;
   effectiveConcurrency: number;
   consecutiveRateLimits: number;
   rateLimitUntilMs: number;
@@ -80,6 +82,94 @@ export class JobScheduler extends EventEmitter {
     this.options.executablePath = executablePath;
   }
 
+  updateConcurrency(concurrency: number): void {
+    const safe = Math.max(1, Math.min(4, Math.floor(concurrency || 1)));
+    this.options.defaultConcurrency = safe;
+    for (const active of this.activeJobs.values()) {
+      const cap = Math.max(1, Math.min(active.spec.concurrency || 1, safe));
+      if (active.effectiveConcurrency > cap || active.consecutiveRateLimits === 0) {
+        active.effectiveConcurrency = cap;
+      }
+    }
+  }
+
+  getJobRuntimeStatus(jobId: string): {
+    cooldownUntil: string | null;
+    consecutiveRateLimits: number;
+    effectiveConcurrency: number;
+  } | null {
+    const active = this.activeJobs.get(jobId);
+    if (!active) return null;
+    return {
+      cooldownUntil: active.rateLimitUntilMs > Date.now() ? new Date(active.rateLimitUntilMs).toISOString() : null,
+      consecutiveRateLimits: active.consecutiveRateLimits,
+      effectiveConcurrency: active.effectiveConcurrency,
+    };
+  }
+
+  private getEffectiveCap(specConcurrency?: number): number {
+    const specVal = specConcurrency || 1;
+    const defaultVal = this.options.defaultConcurrency ?? specVal;
+    return Math.max(1, Math.min(specVal, defaultVal));
+  }
+
+  private wakeSleepers(active: ActiveJobState): void {
+    const wakers = Array.from(active.sleepWakers);
+    active.sleepWakers.clear();
+    for (const wake of wakers) {
+      wake();
+    }
+  }
+
+  private cancellableSleep(active: ActiveJobState, ms: number): Promise<void> {
+    if (ms <= 0 || active.abortController.signal.aborted || active.isPaused) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        active.sleepWakers.delete(finish);
+        active.abortController.signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      timer = setTimeout(finish, ms);
+      active.sleepWakers.add(finish);
+      active.abortController.signal.addEventListener('abort', finish, { once: true });
+    });
+  }
+
+  private recoverOrphanedRunningItems(jobId: string, activeItemIds: Set<string>): void {
+    const items = this.itemsRepo.getJobItems(jobId);
+    for (const item of items) {
+      if (['running', 'normalizing', 'exporting'].includes(item.status) && !activeItemIds.has(item.id)) {
+        this.itemsRepo.updateItem(item.id, { state: 'queued' });
+      }
+    }
+  }
+
+  private transitionJobToRunning(jobDetail: { id: string; state: string; taskRevision: number }): void {
+    if (jobDetail.state === 'running') return;
+    let rev = jobDetail.taskRevision;
+    let state = jobDetail.state;
+    if (state === 'partial' || state === 'failed' || state === 'ready') {
+      const qRes = this.jobsRepo.updateJobState(jobDetail.id, rev, 'queued');
+      rev = qRes.newRevision;
+      state = 'queued';
+    }
+    if (state === 'queued' || state === 'paused') {
+      const rRes = this.jobsRepo.updateJobState(jobDetail.id, rev, 'running');
+      jobDetail.taskRevision = rRes.newRevision;
+      jobDetail.state = 'running';
+    }
+  }
+
   hasActiveRunningItems(): boolean {
     for (const active of this.activeJobs.values()) {
       if (active.activeItemCount > 0) return true;
@@ -91,9 +181,21 @@ export class JobScheduler extends EventEmitter {
     const jobDetail = this.jobsRepo.findJobById(jobId);
     if (!jobDetail) throw new Error(`job_not_found:${jobId}`);
 
+    const effectiveCap = this.getEffectiveCap(jobDetail.spec.concurrency);
     const existingActive = this.activeJobs.get(jobId);
     if (existingActive) {
+      if (existingActive.cooldownTimer) {
+        clearTimeout(existingActive.cooldownTimer);
+        existingActive.cooldownTimer = null;
+      }
+      existingActive.spec = jobDetail.spec;
       existingActive.isPaused = false;
+      existingActive.consecutiveRateLimits = 0;
+      existingActive.rateLimitUntilMs = 0;
+      existingActive.effectiveConcurrency = effectiveCap;
+      this.wakeSleepers(existingActive);
+      this.recoverOrphanedRunningItems(jobId, existingActive.activeItemIds);
+      this.transitionJobToRunning(jobDetail);
       this.drainQueue(jobId);
       return;
     }
@@ -106,26 +208,17 @@ export class JobScheduler extends EventEmitter {
       activeItemCount: 0,
       activeItemIds: new Set(),
       runningPromises: new Set(),
-      effectiveConcurrency: jobDetail.spec.concurrency || 1,
+      sleepWakers: new Set(),
+      effectiveConcurrency: effectiveCap,
       consecutiveRateLimits: 0,
       rateLimitUntilMs: 0,
       cooldownTimer: null,
     };
     this.activeJobs.set(jobId, activeState);
 
-    if (jobDetail.state !== 'running') {
-      if (jobDetail.state === 'partial' || jobDetail.state === 'failed' || jobDetail.state === 'ready') {
-        const qRes = this.jobsRepo.updateJobState(jobId, jobDetail.taskRevision, 'queued');
-        jobDetail.taskRevision = qRes.newRevision;
-        jobDetail.state = 'queued';
-      }
-      if (jobDetail.state === 'queued' || jobDetail.state === 'paused') {
-        const rRes = this.jobsRepo.updateJobState(jobId, jobDetail.taskRevision, 'running');
-        jobDetail.taskRevision = rRes.newRevision;
-        jobDetail.state = 'running';
-      }
-    }
-    logger.info('SCHEDULER', `Запуск выполнения задачи ${jobId}`);
+    this.recoverOrphanedRunningItems(jobId, activeState.activeItemIds);
+    this.transitionJobToRunning(jobDetail);
+    logger.info('SCHEDULER', `Запуск выполнения задачи ${jobId} (поточность: ${effectiveCap})`);
     this.emit('job:started', { jobId });
 
     this.drainQueue(jobId);
@@ -139,6 +232,7 @@ export class JobScheduler extends EventEmitter {
       clearTimeout(active.cooldownTimer);
       active.cooldownTimer = null;
     }
+    this.wakeSleepers(active);
     const res = this.jobsRepo.updateJobState(jobId, taskRevision, 'paused', reason);
     logger.info('SCHEDULER', `Задача ${jobId} приостановлена${reason?.code ? ` (${reason.code})` : ''}`);
     this.emit('job:paused', { jobId, reason });
@@ -151,9 +245,16 @@ export class JobScheduler extends EventEmitter {
       this.startJobExecution(jobId);
       return true;
     }
+    if (active.cooldownTimer) {
+      clearTimeout(active.cooldownTimer);
+      active.cooldownTimer = null;
+    }
     active.isPaused = false;
     active.consecutiveRateLimits = 0;
     active.rateLimitUntilMs = 0;
+    active.effectiveConcurrency = this.getEffectiveCap(active.spec.concurrency);
+    this.wakeSleepers(active);
+    this.recoverOrphanedRunningItems(jobId, active.activeItemIds);
     const res = this.jobsRepo.updateJobState(jobId, taskRevision, 'running');
     logger.info('SCHEDULER', `Задача ${jobId} возобновлена`);
     this.emit('job:resumed', { jobId });
@@ -168,6 +269,7 @@ export class JobScheduler extends EventEmitter {
         clearTimeout(active.cooldownTimer);
         active.cooldownTimer = null;
       }
+      this.wakeSleepers(active);
       active.abortController.abort();
       this.activeJobs.delete(jobId);
     }
@@ -242,34 +344,39 @@ export class JobScheduler extends EventEmitter {
     playlistId?: string
   ): void {
     const p = (async () => {
+      const resetItemIfPaused = () => {
+        if (active.isPaused && !active.abortController.signal.aborted) {
+          const cur = this.itemsRepo.getJobItems(active.jobId).find((i) => i.id === itemId);
+          if (cur && cur.status !== 'completed' && cur.status !== 'failed') {
+            this.itemsRepo.updateItem(itemId, { state: 'queued' });
+          }
+        }
+      };
       try {
-        if (active.abortController.signal.aborted || active.isPaused) return;
+        if (active.abortController.signal.aborted || active.isPaused) {
+          resetItemIfPaused();
+          return;
+        }
         // Polite pacing delay to prevent YouTube HTTP 429 rate limiting on batch extraction
         const basePacing = this.options.interItemDelayMs ?? (2000 + Math.floor(Math.random() * 2000));
         if (basePacing > 0) {
-          await new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, basePacing);
-            active.abortController.signal.addEventListener('abort', () => {
-              clearTimeout(t);
-              resolve();
-            }, { once: true });
-          });
+          await this.cancellableSleep(active, basePacing);
         }
-        if (active.abortController.signal.aborted || active.isPaused) return;
+        if (active.abortController.signal.aborted || active.isPaused) {
+          resetItemIfPaused();
+          return;
+        }
 
         let attempt = 1;
         while (!active.abortController.signal.aborted && !active.isPaused) {
           const gateWaitMs = active.rateLimitUntilMs - Date.now();
           if (gateWaitMs > 0) {
-            await new Promise<void>((resolve) => {
-              const t = setTimeout(resolve, gateWaitMs);
-              active.abortController.signal.addEventListener('abort', () => {
-                clearTimeout(t);
-                resolve();
-              }, { once: true });
-            });
+            await this.cancellableSleep(active, gateWaitMs);
           }
-          if (active.abortController.signal.aborted || active.isPaused) return;
+          if (active.abortController.signal.aborted || active.isPaused) {
+            resetItemIfPaused();
+            return;
+          }
 
           const result = await this.itemProcessor(
             {
@@ -328,6 +435,14 @@ export class JobScheduler extends EventEmitter {
             }
           }
 
+          if (errCode === 'RATE_LIMITED' && result?.rateLimitScope === 'translation') {
+            logger.warn(
+              'SCHEDULER',
+              `Лимит YouTube на автопереводе [${videoId}] (tlang=) — не останавливаем общую очередь.`
+            );
+            break;
+          }
+
           const retryClass: ErrorClass | null =
             errCode === 'RATE_LIMITED'
               ? 'rate_limit'
@@ -375,14 +490,12 @@ export class JobScheduler extends EventEmitter {
             );
             this.itemsRepo.updateItem(itemId, { state: 'running', attempts: attempt + 1 });
 
-            await new Promise<void>((resolve) => {
-              const t = setTimeout(resolve, waitMs);
-              active.abortController.signal.addEventListener('abort', () => {
-                clearTimeout(t);
-                resolve();
-              }, { once: true });
-            });
-            if (active.abortController.signal.aborted || active.isPaused) return;
+            await this.cancellableSleep(active, waitMs);
+            if (active.abortController.signal.aborted) return;
+            if (active.isPaused) {
+              resetItemIfPaused();
+              return;
+            }
             attempt++;
             continue;
           }
@@ -395,14 +508,12 @@ export class JobScheduler extends EventEmitter {
           logger.warn('SCHEDULER', `Временный сбой [${videoId}] (${errCode}), автоповтор ${attempt}/3 через ${delayMs} мс`);
           this.itemsRepo.updateItem(itemId, { state: 'running', attempts: attempt + 1 });
 
-          await new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, delayMs);
-            active.abortController.signal.addEventListener('abort', () => {
-              clearTimeout(t);
-              resolve();
-            }, { once: true });
-          });
+          await this.cancellableSleep(active, delayMs);
           if (active.abortController.signal.aborted) break;
+          if (active.isPaused) {
+            resetItemIfPaused();
+            return;
+          }
           attempt++;
         }
       } catch (err) {
@@ -478,7 +589,7 @@ export class JobScheduler extends EventEmitter {
           videoId: it.videoId,
           title: it.title,
           sourceUrl: `https://www.youtube.com/watch?v=${it.videoId}`,
-          status: it.status === 'completed' ? 'completed' : 'failed',
+          status: it.status === 'completed' ? 'completed' : it.status === 'skipped' ? 'skipped' : 'failed',
           errorCode: it.errorCode,
           errorMessage: it.errorMessage,
           selectedLanguage: it.selectedLanguage,
@@ -493,7 +604,7 @@ export class JobScheduler extends EventEmitter {
         }));
 
         const manifest = generateExportManifest({
-          appVersion: '1.0.0',
+          appVersion: '1.1.0',
           engineLockSha256: jobDetail.spec.engineLockSha256,
           jobId: jobDetail.id,
           jobSpecHash: jobDetail.id,

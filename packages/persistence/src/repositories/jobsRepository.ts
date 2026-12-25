@@ -78,6 +78,7 @@ export class JobsRepository {
 
     const completedItems = items.filter((i) => i.status === 'completed').length;
     const failedItems = items.filter((i) => i.status === 'failed').length;
+    const skippedItems = items.filter((i) => i.status === 'skipped').length;
 
     let spec: JobSpecV1;
     try {
@@ -105,6 +106,7 @@ export class JobsRepository {
       totalItems: items.length,
       completedItems,
       failedItems,
+      skippedItems,
       outputDirectory: String(jobRow.output_directory),
       taskRevision: Number(jobRow.task_revision),
       lastSyncedAt: spec.lastSyncedAt ?? null,
@@ -126,18 +128,26 @@ export class JobsRepository {
   listJobs(limit = 50, offset = 0): { jobs: JobSummary[]; total: number } {
     const totalRow = this.db.prepare('SELECT COUNT(*) as count FROM jobs').get() as { count: number };
     const rows = this.db.prepare(`
-      SELECT j.*, 
+      SELECT j.*,
         COUNT(i.id) as total_items,
         SUM(CASE WHEN i.state = 'completed' THEN 1 ELSE 0 END) as completed_items,
         SUM(CASE WHEN i.state = 'failed' THEN 1 ELSE 0 END) as failed_items,
+        SUM(CASE WHEN i.state = 'skipped' THEN 1 ELSE 0 END) as skipped_items,
         MAX(i.playlist_title) as playlist_title,
         COALESCE(
-          NULLIF(MAX(t.title), ''),
+          NULLIF(
+            (SELECT t.title
+             FROM transcripts t
+             JOIN job_items i2 ON i2.video_id = t.video_id
+             WHERE i2.job_id = j.id AND t.title IS NOT NULL AND t.title != ''
+             ORDER BY t.created_at DESC
+             LIMIT 1),
+            ''
+          ),
           NULLIF(MAX(i.title), '')
         ) as first_item_title
       FROM jobs j
       LEFT JOIN job_items i ON j.id = i.job_id
-      LEFT JOIN transcripts t ON i.video_id = t.video_id
       GROUP BY j.id
       ORDER BY j.created_at DESC
       LIMIT ? OFFSET ?
@@ -182,6 +192,7 @@ export class JobsRepository {
         totalItems: Number(r.total_items || 0),
         completedItems: Number(r.completed_items || 0),
         failedItems: Number(r.failed_items || 0),
+        skippedItems: Number(r.skipped_items || 0),
         outputDirectory: String(r.output_directory),
         taskRevision: Number(r.task_revision),
         playlistTitle: r.playlist_title ? String(r.playlist_title) : null,

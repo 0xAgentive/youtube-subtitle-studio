@@ -14,3 +14,4 @@ export * from './logger.ts';
 export * from './cookieAcquisition.ts';
 export * from './notionParser.ts';
 export * from './playlistSync.ts';
+export * from './subtitleTrackSelector.ts';

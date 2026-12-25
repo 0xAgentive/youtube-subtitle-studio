@@ -256,6 +256,7 @@ const scheduler = new JobScheduler(jobsRepo, itemsRepo, transcriptsRepo, {
   cookiesFile: effectiveCookies,
   cookiesFromBrowser: undefined,
   proxyUrl: effectiveProxy,
+  defaultConcurrency: currentSettings.engine.concurrency || 1,
   onCookieRecovery: trySilentCdpCookieRefresh,
 });
 
@@ -307,6 +308,7 @@ const WEB_BRIDGE_SCRIPT = `
     resumeJob: (req) => callRpc('resumeJob', req),
     cancelJob: (req) => callRpc('cancelJob', req),
     retryItems: (req) => callRpc('retryItems', req),
+    skipItems: (req) => callRpc('skipItems', req),
     listJobs: (page, limit) => callRpc('listJobs', { page, limit }),
     getJob: (jobId) => callRpc('getJob', { jobId }),
     searchLibrary: (req) => callRpc('searchLibrary', req),
@@ -518,7 +520,7 @@ async function handleRpc(action, payload) {
           includeTimestamps: req.includeTimestamps,
           preserveSoundCues: req.preserveSoundCues,
           outputDirectory: req.outputDirectory,
-          concurrency: req.concurrency || 2,
+          concurrency: req.concurrency || currentSettings.engine.concurrency || 1,
           engineLockSha256: 'pinned',
           baselineVideoIds: req.baselineVideoIds,
           syncCutoffDate: req.syncCutoffDate,
@@ -612,15 +614,63 @@ async function handleRpc(action, payload) {
       return { retriedCount: count };
     }
 
+    case 'skipItems': {
+      const { jobId, itemIds, videoIds } = payload || {};
+      if (!jobId) throw new Error('missing_job_id');
+      let targetItemIds;
+      if (Array.isArray(itemIds) && itemIds.length > 0) {
+        targetItemIds = itemIds;
+      } else if (Array.isArray(videoIds) && videoIds.length > 0) {
+        const items = itemsRepo.getJobItems(jobId);
+        targetItemIds = videoIds
+          .map((vid) => items.find((i) => i.videoId === vid)?.id)
+          .filter(Boolean);
+        if (targetItemIds.length === 0) {
+          const cur = jobsRepo.findJobById(jobId);
+          return { skippedCount: 0, jobState: cur?.state || 'unknown' };
+        }
+      }
+      const skippedCount = itemsRepo.markItemsSkipped(jobId, targetItemIds);
+      const jobDetail = jobsRepo.findJobById(jobId);
+      let jobState = jobDetail?.state || 'unknown';
+      if (jobDetail) {
+        const hasPending = jobDetail.items.some((i) =>
+          ['queued', 'running', 'normalizing', 'exporting'].includes(i.status)
+        );
+        if (
+          jobDetail.failedItems === 0 &&
+          !hasPending &&
+          (jobDetail.state === 'partial' || jobDetail.state === 'failed')
+        ) {
+          const res = jobsRepo.updateJobState(jobId, jobDetail.taskRevision, 'completed');
+          if (res.updated) jobState = 'completed';
+        }
+      }
+      logger.info('JOBS', `Пропущено проблемных видео в задаче ${jobId}: ${skippedCount} (статус: ${jobState})`);
+      return { skippedCount, jobState };
+    }
+
     case 'listJobs': {
       const { page = 1, limit = 50 } = payload || {};
       const offset = (page - 1) * limit;
-      return jobsRepo.listJobs(limit, offset);
+      const listRes = jobsRepo.listJobs(limit, offset);
+      return {
+        ...listRes,
+        jobs: listRes.jobs.map((j) => ({
+          ...j,
+          cooldownUntil: scheduler.getJobRuntimeStatus(j.id)?.cooldownUntil ?? null,
+        })),
+      };
     }
 
     case 'getJob': {
       const { jobId } = payload || {};
-      return jobsRepo.findJobById(jobId);
+      const job = jobsRepo.findJobById(jobId);
+      if (!job) return null;
+      return {
+        ...job,
+        cooldownUntil: scheduler.getJobRuntimeStatus(job.id)?.cooldownUntil ?? null,
+      };
     }
 
     case 'searchLibrary': {
@@ -749,9 +799,10 @@ async function handleRpc(action, payload) {
         : undefined;
       scheduler.updateNetworkOptions({
         cookiesFile: updatedCookies,
-        cookiesFromBrowser: updatedCookies ? undefined : 'edge',
+        cookiesFromBrowser: undefined,
         proxyUrl: getEffectiveProxy(updated.network.proxyUrl),
       });
+      scheduler.updateConcurrency(updated.engine.concurrency || 1);
       return updated;
     }
 
@@ -779,7 +830,7 @@ async function handleRpc(action, payload) {
       return {
         generatedAt: new Date().toISOString(),
         versions: {
-          appVersion: '1.0.0 (Web Mode)',
+          appVersion: '1.1.0 (Web Mode)',
           electronVersion: 'Web Runtime (Node ' + process.version + ')',
           chromiumVersion: 'Browser Client',
           nodeVersion: process.version,
