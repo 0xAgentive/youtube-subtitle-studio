@@ -42,6 +42,7 @@ export const SettingsScreen: React.FC = () => {
   const [playlistSyncMode, setPlaylistSyncMode] = useState<'manual' | 'auto'>(settings?.engine?.playlistSyncMode || 'manual');
   const [playlistSyncIntervalHours, setPlaylistSyncIntervalHours] = useState<number>(settings?.engine?.playlistSyncIntervalHours || 6);
   const [playlistSyncOnStartup, setPlaylistSyncOnStartup] = useState<boolean>(settings?.engine?.playlistSyncOnStartup ?? true);
+  const [idleShutdownMinutes, setIdleShutdownMinutes] = useState<number>(settings?.engine?.idleShutdownMinutes ?? 15);
   const [checkingEngine, setCheckingEngine] = useState(false);
   const [upgradingEngine, setUpgradingEngine] = useState(false);
 
@@ -58,6 +59,7 @@ export const SettingsScreen: React.FC = () => {
       if (settings.engine?.playlistSyncMode) setPlaylistSyncMode(settings.engine.playlistSyncMode);
       if (typeof settings.engine?.playlistSyncIntervalHours === 'number') setPlaylistSyncIntervalHours(settings.engine.playlistSyncIntervalHours);
       if (typeof settings.engine?.playlistSyncOnStartup === 'boolean') setPlaylistSyncOnStartup(settings.engine.playlistSyncOnStartup);
+      if (typeof settings.engine?.idleShutdownMinutes === 'number') setIdleShutdownMinutes(settings.engine.idleShutdownMinutes);
     }
   }, [settings]);
 
@@ -701,19 +703,43 @@ export const SettingsScreen: React.FC = () => {
                   <label>{t('settings.concurrencyWorkers')}</label>
                   <p>{t('settings.concurrencyDesc')}</p>
                 </div>
+                  <div className="segmented compact">
+                    {[1, 2, 3, 4].map((n) => (
+                      <button
+                        key={n}
+                        className={concurrency === n ? 'selected' : ''}
+                        type="button"
+                        onClick={() => {
+                          const count = n as 1 | 2 | 3 | 4;
+                          setConcurrency(count);
+                          save({ engine: { concurrency: count } });
+                        }}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              <div className="settings-row">
+                <div>
+                  <label>{t('settings.idleShutdownLabel')}</label>
+                  <p>
+                    {t('settings.idleShutdownDesc')}
+                    {playlistSyncMode === 'auto' ? ` ${t('settings.idleAutoSyncNote')}` : ''}
+                  </p>
+                </div>
                 <div className="segmented compact">
-                  {[1, 2, 3, 4].map((n) => (
+                  {[0, 15, 30, 60].map((mins) => (
                     <button
-                      key={n}
-                      className={concurrency === n ? 'selected' : ''}
+                      key={mins}
+                      className={idleShutdownMinutes === mins ? 'selected' : ''}
                       type="button"
                       onClick={() => {
-                        const count = n as 1 | 2 | 3 | 4;
-                        setConcurrency(count);
-                        save({ engine: { concurrency: count } });
+                        setIdleShutdownMinutes(mins);
+                        save({ engine: { idleShutdownMinutes: mins } });
                       }}
                     >
-                      {n}
+                      {mins === 0 ? t('settings.idleOff') : `${mins} ${t('settings.minutesSuffix')}`}
                     </button>
                   ))}
                 </div>

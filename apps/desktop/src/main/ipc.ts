@@ -1,4 +1,4 @@
-import { ipcMain, dialog, shell, type BrowserWindow } from 'electron';
+import { app, ipcMain, dialog, shell, type BrowserWindow } from 'electron';
 import {
   IPC_CHANNELS,
   validateDiscoverSourcesRequest,
@@ -388,7 +388,7 @@ export function registerIpcHandlers(
     return {
       generatedAt: new Date().toISOString(),
       versions: {
-        appVersion: '1.1.0',
+        appVersion: '1.2.0',
         electronVersion: process.versions.electron || '44.2.0',
         chromiumVersion: process.versions.chrome || '152.0',
         nodeVersion: process.versions.node || '24.16.0',
@@ -977,5 +977,16 @@ export function registerIpcHandlers(
       source: res.source,
       version: res.version,
     };
+  });
+
+  // 19. app:shutdown
+  ipcMain.handle(IPC_CHANNELS.shutdownApp, async (event) => {
+    if (!validateIpcSender(event)) throw new Error('unauthorized_ipc_sender');
+    const pausedJobs = scheduler.shutdownAll();
+    logger.info('SYSTEM', `Завершение работы Desktop-приложения пользователем, приостановлено задач: ${pausedJobs}`);
+    setTimeout(() => {
+      app.quit();
+    }, 120);
+    return { ok: true, mode: 'desktop' as const, pausedJobs };
   });
 }

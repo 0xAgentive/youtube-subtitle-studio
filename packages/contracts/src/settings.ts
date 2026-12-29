@@ -29,6 +29,7 @@ export interface SettingsV1 {
     playlistSyncMode?: 'manual' | 'auto';
     playlistSyncIntervalHours?: number;
     playlistSyncOnStartup?: boolean;
+    idleShutdownMinutes?: number;
   };
   network: {
     proxyUrl: string | null;
@@ -68,6 +69,7 @@ export const DEFAULT_SETTINGS: SettingsV1 = {
     playlistSyncMode: 'manual',
     playlistSyncIntervalHours: 6,
     playlistSyncOnStartup: true,
+    idleShutdownMinutes: 15,
   },
   network: {
     proxyUrl: null,
@@ -226,6 +228,13 @@ export function importSettingsJson(rawJson: string): SettingsImportResult {
       playlistSyncOnStartup: typeof engine.playlistSyncOnStartup === 'boolean'
         ? engine.playlistSyncOnStartup
         : DEFAULT_SETTINGS.engine.playlistSyncOnStartup,
+      idleShutdownMinutes:
+        typeof engine.idleShutdownMinutes === 'number' &&
+        Number.isFinite(engine.idleShutdownMinutes) &&
+        engine.idleShutdownMinutes >= 0 &&
+        engine.idleShutdownMinutes <= 1440
+          ? Math.round(engine.idleShutdownMinutes)
+          : DEFAULT_SETTINGS.engine.idleShutdownMinutes,
     },
     network: {
       proxyUrl: typeof network.proxyUrl === 'string' ? network.proxyUrl : null,

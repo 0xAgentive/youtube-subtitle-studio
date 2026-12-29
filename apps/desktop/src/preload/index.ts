@@ -21,6 +21,7 @@ import {
   type ClearFinishedJobsResponse,
   type CreateShortcutResponse,
   type CleanupStorageResponse,
+  type ShutdownAppResponse,
 } from '../../../../packages/contracts/src/ipc.ts';
 import type { JobSummary, JobDetail } from '../../../../packages/contracts/src/jobs.ts';
 import type { SettingsV1, SettingsImportResult } from '../../../../packages/contracts/src/settings.ts';
@@ -60,6 +61,7 @@ export interface SubtitleStudioBridge {
   getCookieStatus?(): Promise<CookieStatusResponse>;
   createDesktopShortcut?(): Promise<CreateShortcutResponse>;
   cleanupStorage?(): Promise<CleanupStorageResponse>;
+  shutdownApp?(): Promise<ShutdownAppResponse>;
 }
 
 const api: SubtitleStudioBridge = {
@@ -96,6 +98,7 @@ const api: SubtitleStudioBridge = {
   getCookieStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getCookieStatus),
   createDesktopShortcut: () => ipcRenderer.invoke(IPC_CHANNELS.createDesktopShortcut),
   cleanupStorage: () => ipcRenderer.invoke(IPC_CHANNELS.cleanupStorage),
+  shutdownApp: () => ipcRenderer.invoke(IPC_CHANNELS.shutdownApp),
 };
 
 contextBridge.exposeInMainWorld('subtitleStudio', api);

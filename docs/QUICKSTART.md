@@ -19,11 +19,11 @@ This guide covers installing prebuilt Windows binaries, running Web Mode from so
 ## 1. Prebuilt Windows Release (Recommended)
 
 1. Download either artifact from [Latest Release](https://github.com/0xAgentive/youtube-subtitle-studio/releases/latest):
-   - `YouTube-Subtitle-Studio-1.1.0-windows-x64-setup.exe` (NSIS installer)
-   - `YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe` (portable)
+   - `YouTube-Subtitle-Studio-1.2.0-windows-x64-setup.exe` (NSIS installer)
+   - `YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe` (portable)
 2. Verify checksum against `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash ".\YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe" -Algorithm SHA256
+   Get-FileHash ".\YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe" -Algorithm SHA256
    ```
 3. Launch **Subtitle Studio**, choose your default export directory, and optionally connect YouTube cookies in 1 click from the Welcome screen or **Settings → Sources & Cookies**.
 
@@ -57,6 +57,8 @@ Create a Desktop shortcut anytime with:
 ```bash
 npm run shortcut:desktop
 ```
+
+Stop the background server cleanly anytime via the in-app **Quit App** button, `npm run stop`, or `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1 -Stop`. By default, Web Mode also auto-shuts down after `15` minutes with no open tabs, no active jobs, and manual playlist sync (configurable to `Off / 15 / 30 / 60 min` under **Settings → Performance**).
 
 ---
 

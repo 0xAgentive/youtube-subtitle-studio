@@ -45,6 +45,10 @@ interface AppContextValue {
   acquiringCookiesGlobal: boolean;
   acquireCookiesOneClick: () => Promise<boolean>;
   serverOffline: boolean;
+  appStopped: boolean;
+  shuttingDown: boolean;
+  confirmShutdown: () => Promise<void>;
+  checkReconnectAfterStop: () => Promise<boolean>;
   reportRpcError: (err: unknown) => boolean;
   checkServerHealth: () => Promise<boolean>;
   showWelcome: boolean;
@@ -92,11 +96,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cookieStatus, setCookieStatus] = useState<CookieStatusResponse | null>(null);
   const [acquiringCookiesGlobal, setAcquiringCookiesGlobal] = useState(false);
   const [serverOffline, setServerOffline] = useState(false);
+  const [appStopped, setAppStopped] = useState(false);
+  const [shuttingDown, setShuttingDown] = useState(false);
   const [logsDir, setLogsDir] = useState<string | null>(null);
   const [showWelcome, setShowWelcome] = useState<boolean>(false);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoCheckedRef = useRef(false);
+  const clientIdRef = useRef<string>('');
 
   const t = useCallback(
     (path: string, vars?: Record<string, string | number>) => translate(locale, path, vars),
@@ -150,12 +157,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const reportRpcError = useCallback((err: unknown): boolean => {
+    if (appStopped) return true;
     if (isNetworkFetchError(err)) {
       setServerOffline(true);
       return true;
     }
     return false;
-  }, []);
+  }, [appStopped]);
 
   const checkServerHealth = useCallback(async (): Promise<boolean> => {
     try {
@@ -170,8 +178,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   }, []);
 
+  const confirmShutdown = useCallback(async (): Promise<void> => {
+    setShuttingDown(true);
+    try {
+      if (window.subtitleStudio?.shutdownApp) {
+        await window.subtitleStudio.shutdownApp();
+      }
+      setAppStopped(true);
+      setServerOffline(false);
+      try {
+        window.close();
+      } catch (err) {
+        void err;
+      }
+    } catch (err) {
+      if (isNetworkFetchError(err)) {
+        setAppStopped(true);
+        setServerOffline(false);
+      } else {
+        showToast(t('common.error'), (err as Error).message, true);
+      }
+    } finally {
+      setShuttingDown(false);
+    }
+  }, [showToast, t]);
+
+  const checkReconnectAfterStop = useCallback(async (): Promise<boolean> => {
+    const ok = await checkServerHealth();
+    if (ok) {
+      setAppStopped(false);
+      window.location.reload();
+    }
+    return ok;
+  }, [checkServerHealth]);
+
   useEffect(() => {
-    if (!serverOffline) return;
+    if (!serverOffline || appStopped) return;
     const timer = setInterval(async () => {
       const ok = await checkServerHealth();
       if (ok) {
@@ -182,7 +224,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [serverOffline, checkServerHealth, showToast, locale]);
+  }, [serverOffline, appStopped, checkServerHealth, showToast, locale]);
+
+  // Web Mode heartbeat so idle auto-shutdown only fires when all tabs are closed
+  useEffect(() => {
+    if (appStopped) return;
+    const isWebMode = Boolean((window as unknown as { __subtitleStudioWebMode?: boolean }).__subtitleStudioWebMode);
+    if (!isWebMode) return;
+    if (!clientIdRef.current) {
+      clientIdRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+    const clientId = clientIdRef.current;
+
+    const sendBeat = () => {
+      fetch('/api/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId }),
+      }).catch((err) => {
+        void err;
+      });
+    };
+
+    const sendLeaving = () => {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          navigator.sendBeacon('/api/heartbeat', JSON.stringify({ clientId, leaving: true }));
+        }
+      } catch (err) {
+        void err;
+      }
+    };
+
+    sendBeat();
+    const timer = setInterval(sendBeat, 30_000);
+    window.addEventListener('pagehide', sendLeaving);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', sendLeaving);
+      sendLeaving();
+    };
+  }, [appStopped]);
 
   const refreshCookieStatus = useCallback(async () => {
     try {
@@ -426,6 +511,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         acquiringCookiesGlobal,
         acquireCookiesOneClick,
         serverOffline,
+        appStopped,
+        shuttingDown,
+        confirmShutdown,
+        checkReconnectAfterStop,
         reportRpcError,
         checkServerHealth,
         showWelcome,

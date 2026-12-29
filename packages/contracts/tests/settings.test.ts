@@ -76,3 +76,31 @@ test('playlist sync settings default and round-trip cleanly', () => {
   assert.equal(settings.engine.playlistSyncIntervalHours, 12);
   assert.equal(settings.engine.playlistSyncOnStartup, false);
 });
+
+test('idleShutdownMinutes defaults to 15 and validates bounds on import', () => {
+  assert.equal(DEFAULT_SETTINGS.engine.idleShutdownMinutes, 15);
+
+  const offRes = importSettingsJson(JSON.stringify({
+    schemaVersion: 1,
+    engine: { idleShutdownMinutes: 0 },
+  }));
+  assert.equal(offRes.settings.engine.idleShutdownMinutes, 0);
+
+  const customRes = importSettingsJson(JSON.stringify({
+    schemaVersion: 1,
+    engine: { idleShutdownMinutes: 30 },
+  }));
+  assert.equal(customRes.settings.engine.idleShutdownMinutes, 30);
+
+  const invalidRes = importSettingsJson(JSON.stringify({
+    schemaVersion: 1,
+    engine: { idleShutdownMinutes: -5 },
+  }));
+  assert.equal(invalidRes.settings.engine.idleShutdownMinutes, 15);
+
+  const overRes = importSettingsJson(JSON.stringify({
+    schemaVersion: 1,
+    engine: { idleShutdownMinutes: 9999 },
+  }));
+  assert.equal(overRes.settings.engine.idleShutdownMinutes, 15);
+});

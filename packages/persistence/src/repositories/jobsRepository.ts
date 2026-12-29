@@ -218,6 +218,13 @@ export class JobsRepository {
     return { deleted: true, outputDirectory: job.output_directory };
   }
 
+  countActiveJobs(): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) as count FROM jobs WHERE state IN ('running', 'queued')`)
+      .get() as { count: number } | undefined;
+    return Number(row?.count || 0);
+  }
+
   clearFinishedJobs(): number {
     const info = this.db
       .prepare(`DELETE FROM jobs WHERE state IN ('completed', 'failed', 'cancelled', 'partial')`)

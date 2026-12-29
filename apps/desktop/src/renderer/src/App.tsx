@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useApp, type ScreenName } from './context/AppContext.tsx';
 import { NewJobScreen } from './screens/NewJobScreen.tsx';
 import { QueueScreen } from './screens/QueueScreen.tsx';
@@ -26,9 +26,57 @@ export const App: React.FC = () => {
     acquiringCookiesGlobal,
     acquireCookiesOneClick,
     serverOffline,
+    appStopped,
+    shuttingDown,
+    confirmShutdown,
+    checkReconnectAfterStop,
+    reportRpcError,
     checkServerHealth,
     setShowWelcome,
   } = useApp();
+
+  const [showQuitModal, setShowQuitModal] = useState(false);
+  const [activeJobsCountForQuit, setActiveJobsCountForQuit] = useState(0);
+  const [checkingReconnect, setCheckingReconnect] = useState(false);
+  const [stillStopped, setStillStopped] = useState(false);
+
+  const openQuitModal = useCallback(async () => {
+    setShowQuitModal(true);
+    setActiveJobsCountForQuit(0);
+    try {
+      const isWebMode = Boolean((window as unknown as { __subtitleStudioWebMode?: boolean }).__subtitleStudioWebMode);
+      if (isWebMode) {
+        const res = await fetch('/api/health');
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data?.activeJobs === 'number') {
+            setActiveJobsCountForQuit(data.activeJobs);
+            return;
+          }
+        }
+      }
+      if (window.subtitleStudio?.listJobs) {
+        let count = 0;
+        let fetched = 0;
+        let total = Infinity;
+        let page = 1;
+        const pageSize = 100;
+        while (fetched < total && fetched < 1000) {
+          const res = await window.subtitleStudio.listJobs(page, pageSize);
+          const jobs = Array.isArray(res?.jobs) ? res.jobs : [];
+          total = typeof res?.total === 'number' ? res.total : jobs.length;
+          if (jobs.length === 0) break;
+          count += jobs.filter((j) => j.state === 'running' || j.state === 'queued').length;
+          fetched += jobs.length;
+          if (jobs.length < pageSize) break;
+          page++;
+        }
+        setActiveJobsCountForQuit(count);
+      }
+    } catch (err) {
+      reportRpcError(err);
+    }
+  }, [reportRpcError]);
 
   const screenTitles: Record<ScreenName, string> = {
     new: t('nav.newJob'),
@@ -38,9 +86,17 @@ export const App: React.FC = () => {
     diagnostics: t('nav.diagnostics'),
   };
 
-  // Global hotkey 'N' for new job
+  // Global hotkey 'N' for new job and Escape to close Quit modal
   useEffect(() => {
+    if (appStopped) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (showQuitModal) {
+        if (e.key === 'Escape' && !shuttingDown) {
+          e.preventDefault();
+          setShowQuitModal(false);
+        }
+        return;
+      }
       const target = e.target as HTMLElement;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) {
         return;
@@ -52,7 +108,50 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [setScreen]);
+  }, [setScreen, appStopped, showQuitModal, shuttingDown]);
+
+  const handleReconnectClick = useCallback(async () => {
+    setCheckingReconnect(true);
+    setStillStopped(false);
+    const ok = await checkReconnectAfterStop();
+    if (!ok) {
+      setStillStopped(true);
+    }
+    setCheckingReconnect(false);
+  }, [checkReconnectAfterStop]);
+
+  if (appStopped) {
+    return (
+      <div className="stopped-shell">
+        <div className="stopped-card" role="status" aria-live="polite">
+          <div className="stopped-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2v10" />
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            </svg>
+          </div>
+          <h1>{t('shutdown.stoppedTitle')}</h1>
+          <p>{t('shutdown.stoppedDesc')}</p>
+          <small>{t('shutdown.stoppedHint')}</small>
+          <div className="stopped-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              disabled={checkingReconnect}
+              onClick={() => handleReconnectClick()}
+            >
+              {checkingReconnect ? t('shutdown.checkingBtn') : t('shutdown.reconnectBtn')}
+            </button>
+          </div>
+          {stillStopped && (
+            <small role="status" style={{ display: 'block', marginTop: 12, color: 'var(--warning)' }}>
+              {t('shutdown.stillStoppedHint')}
+            </small>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>
@@ -213,6 +312,22 @@ export const App: React.FC = () => {
                 <small>{t('footer.dataNotSent')}</small>
               </span>
             </div>
+            {window.subtitleStudio?.shutdownApp && (
+              <button
+                type="button"
+                id="quitAppButton"
+                className="quit-sidebar-button"
+                aria-label={t('nav.quitAppTooltip')}
+                title={t('nav.quitAppTooltip')}
+                onClick={() => openQuitModal()}
+              >
+                <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M10 2.5v7" />
+                  <path d="M15.1 5.1a7 7 0 1 1-10.2 0" />
+                </svg>
+                <span>{t('footer.quitApp')}</span>
+              </button>
+            )}
           </div>
         </aside>
 
@@ -241,6 +356,21 @@ export const App: React.FC = () => {
               >
                 ?
               </button>
+              {window.subtitleStudio?.shutdownApp && (
+                <button
+                  className="icon-button quit-icon-button"
+                  id="topbarQuitButton"
+                  type="button"
+                  title={t('nav.quitAppTooltip')}
+                  aria-label={t('nav.quitAppTooltip')}
+                  onClick={() => openQuitModal()}
+                >
+                  <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M10 2.5v7" />
+                    <path d="M15.1 5.1a7 7 0 1 1-10.2 0" />
+                  </svg>
+                </button>
+              )}
             </div>
           </header>
 
@@ -296,6 +426,63 @@ export const App: React.FC = () => {
       </div>
 
       <WelcomeModal />
+
+      {showQuitModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quitModalTitle"
+          onClick={() => {
+            if (!shuttingDown) setShowQuitModal(false);
+          }}
+        >
+          <div className="modal-window quit-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 id="quitModalTitle">{t('shutdown.modalTitle')}</h2>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={t('common.close')}
+                disabled={shuttingDown}
+                onClick={() => setShowQuitModal(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-body quit-modal-body">
+              <p>
+                {activeJobsCountForQuit > 0
+                  ? t('shutdown.activeJobsWarning', { count: activeJobsCountForQuit })
+                  : t('shutdown.idleDesc')}
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={shuttingDown}
+                onClick={() => setShowQuitModal(false)}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                id="confirmQuitAppButton"
+                className="danger-button"
+                disabled={shuttingDown}
+                onClick={() => confirmShutdown()}
+              >
+                {shuttingDown
+                  ? t('shutdown.stoppingBtn')
+                  : activeJobsCountForQuit > 0
+                    ? t('shutdown.confirmPauseBtn')
+                    : t('shutdown.confirmBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="toast show" id="toast" role="status" aria-live="polite">

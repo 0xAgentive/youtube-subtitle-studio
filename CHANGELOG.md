@@ -4,6 +4,22 @@ All notable changes to **YouTube Subtitle Studio** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Graceful Quit / Exit UX/UI (`App.tsx`, `AppContext.tsx`, `translations.ts`, `app.css`):** added **Quit App** button in the sidebar footer (`#quitAppButton`) and power icon in the topbar (`#topbarQuitButton`), confirmation modal (`#confirmQuitAppButton`) showing exact active job count (`activeJobs` from `/api/health` in Web Mode or paginated `listJobs` in Desktop), `Escape` dismissal, `'N'` hotkey guard while open, and a calm **Subtitle Studio Stopped** screen (`.stopped-card`) with inline reconnect checking and `503` feedback (zero red offline banner).
+- **End-to-End Zero-Zombie Shutdown:** added `IPC_CHANNELS.shutdownApp` (`app:shutdown`), `window.subtitleStudio.shutdownApp()`, `JobScheduler.shutdownAll()`, `app.on('before-quit')`, `scripts/launch-web.ps1 -Stop`, and `npm run stop`.
+- **Configurable Web Mode Idle Auto-Shutdown:** added `engine.idleShutdownMinutes` (default `15`, options `0 / 15 / 30 / 60 min` in **Settings → Performance**), tab tracking via `POST /api/heartbeat` + `pagehide` `sendBeacon`, `jobsRepo.countActiveJobs()`, `scheduler.hasActiveJobs()` (covers cooldown and >50-job histories), and `idleShutdownMinutes`, `activeClients`, and `activeJobs` in `GET /api/health`.
+
+### Changed
+- **Lazy-Loaded Playwright (`scripts/serve-web.mjs`):** `getPlaywrightChromium()` loads `playwright` on demand instead of top-level import, lowering idle commit RAM by ~`17.8 MB` (`197.7 MB` → `179.9 MB`).
+- **Clean Intentional Exit & Shutdown Responses:** `scripts/web-watcher.mjs` exits cleanly with code `0` on intentional worker exit (`code === 0 && !signal`) without respawning; `/api/health` and `/api/rpc` return `503` while shutting down, and `performGracefulShutdown()` calls `server.closeIdleConnections?.()` before `server.close()`.
+- **Responsive Layout Polish:** `.sidebar` enables `overflow-y: auto` for short viewports with missing-cookies banner; `.segmented` / `.segmented button` enforce `flex-shrink: 0` and `white-space: nowrap`.
+
+### Fixed
+- **Abort-vs-DB Shutdown Race (`jobScheduler.ts`, `jobWorker.ts`):** `shutdownAll()` now passes `abort('shutdown')`, and `jobWorker.ts` checks `isShutdownAbort()` (`signal.reason === 'shutdown'`) so interrupted in-flight items stay `'queued'` instead of being overwritten as `'failed'` (`CANCELLED`).
+- **`launch-web.ps1 -Stop` Safety & Recursion Fix:** removed duplicated `if ($Stop)` blocks that caused `CallDepthOverflow`, cross-checks `web-watcher.pid` against `Win32_Process` (`node.exe` + `web-watcher.mjs`) before `taskkill`, and deletes the stale PID file after teardown.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

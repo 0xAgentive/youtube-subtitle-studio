@@ -36,12 +36,14 @@ export const uiTranslations = {
     toggleTheme: { ru: 'Переключить тему', en: 'Toggle theme' },
     helpOnboarding: { ru: 'Справка и первый запуск', en: 'Help & onboarding' },
     languageSwitch: { ru: 'Язык интерфейса', en: 'UI Language' },
+    quitAppTooltip: { ru: 'Завершить работу и остановить сервер', en: 'Quit & stop background server' },
   },
   footer: {
     localMode: { ru: 'Локальный режим', en: 'Local Mode' },
     dataNotSent: { ru: 'Данные не отправляются', en: 'Data stays local' },
     customEngine: { ru: 'CUSTOM', en: 'CUSTOM' },
     updateAvailable: { ru: 'Есть обновление', en: 'Update' },
+    quitApp: { ru: 'Завершить работу', en: 'Quit App' },
     cookiesMissingTitle: { ru: 'YouTube Cookies не подключены', en: 'YouTube Cookies Not Connected' },
     cookiesMissingDesc: {
       ru: 'Без cookies YouTube чаще блокирует массовые выгрузки (бот-защита).',
@@ -63,6 +65,35 @@ export const uiTranslations = {
       en: 'New stable yt-dlp release available: {latest} (current: {current})',
     },
     updateNowBtn: { ru: 'Обновить в Настройках', en: 'Update in Settings' },
+  },
+  shutdown: {
+    modalTitle: { ru: 'Завершить работу Subtitle Studio?', en: 'Quit Subtitle Studio?' },
+    idleDesc: {
+      ru: 'Локальный веб-сервер и фоновый наблюдатель будут полностью остановлены, а память освобождена.',
+      en: 'The local web server and background watcher will stop completely, freeing all RAM.',
+    },
+    activeJobsWarning: {
+      ru: 'Активных задач: {count}. Они будут безопасно поставлены на паузу и продолжены при следующем запуске.',
+      en: '{count} active job(s) are currently running. They will be safely paused and resumed next time you launch.',
+    },
+    confirmBtn: { ru: 'Завершить работу', en: 'Quit & Stop Server' },
+    confirmPauseBtn: { ru: 'Приостановить и выйти', en: 'Pause Jobs & Quit' },
+    stoppingBtn: { ru: 'Остановка...', en: 'Stopping...' },
+    stoppedTitle: { ru: 'Subtitle Studio остановлен', en: 'Subtitle Studio Stopped' },
+    stoppedDesc: {
+      ru: 'Все фоновые процессы завершены, память освобождена. Эту вкладку можно закрыть.',
+      en: 'All background processes have exited and memory has been released. You may close this tab.',
+    },
+    stoppedHint: {
+      ru: 'Чтобы снова открыть приложение, запустите ярлык «Subtitle Studio» на рабочем столе.',
+      en: 'To start again later, open the Subtitle Studio desktop shortcut.',
+    },
+    reconnectBtn: { ru: 'Проверить подключение', en: 'Check Connection' },
+    checkingBtn: { ru: 'Проверка...', en: 'Checking...' },
+    stillStoppedHint: {
+      ru: 'Сервер пока не запущен. Откройте ярлык «Subtitle Studio» и повторите проверку.',
+      en: 'Server is still stopped. Launch Subtitle Studio and try again.',
+    },
   },
   welcome: {
     eyebrow: { ru: 'Добро пожаловать', en: 'Welcome' },
@@ -408,6 +439,17 @@ export const uiTranslations = {
     checkUpdateBtn: { ru: '↻ Проверить', en: '↻ Check' },
     upgradeEngineBtn: { ru: '⬆ Обновить ядро', en: '⬆ Upgrade Engine' },
     rollbackEngineBtn: { ru: '↩ Откатить', en: '↩ Rollback' },
+    idleShutdownLabel: { ru: 'Автозавершение при простое (Web-режим)', en: 'Auto-shutdown when idle (Web Mode)' },
+    idleShutdownDesc: {
+      ru: 'Автоматически останавливает фоновый сервер, если все вкладки закрыты, нет активных загрузок и выключена автосинхронизация.',
+      en: 'Automatically stops the background server when all tabs are closed, no jobs are running, and auto-sync is off.',
+    },
+    idleOff: { ru: 'Выкл', en: 'Off' },
+    minutesSuffix: { ru: 'мин', en: 'min' },
+    idleAutoSyncNote: {
+      ru: 'Отключено, пока активен режим автообновления плейлистов.',
+      en: 'Paused while automatic playlist sync is enabled.',
+    },
   },
   diagnostics: {
     eyebrow: { ru: 'Проверяемая среда', en: 'Verifiable Environment' },

@@ -36,6 +36,7 @@ Evidence-verified architecture, data model, extraction rules, security invariant
 - **Process termination:** `runner.ts` enforces `shell: false`, args starting with `--no-config --no-color`, forbids `-f/--format/-x/--extract-audio`, and kills full Windows child trees via `taskkill /PID <pid> /T /F` on abort or timeout (`90_000 ms` probe/fallback, `30_000 ms` direct fetch).
 - **Rate-Limit Gate & Circuit Breaker:** progressive cooldowns (`20s -> 60s -> 150s`), adaptive step-down to `1` thread, cancellable sleep timers woken immediately on `pauseJob`/`resumeJob`/`cancelJob`, auto-pause after consecutive `RATE_LIMITED` failures, and `cooldownUntil` surfaced in `JobSummary`/`JobDetail`.
 - **Job & Item States:** `job_items.state` includes `queued | running | normalizing | exporting | completed | failed | skipped`. `jobs.state` permits `failed -> completed` and `partial -> completed` when all failed items are explicitly skipped via `jobs:skip-items`.
+- **Graceful Shutdown & Idle Auto-Shutdown:** `JobScheduler.shutdownAll()` aborts workers with reason `'shutdown'`, clears timers, wakes sleepers, restores non-terminal in-flight items to `'queued'`, and pauses running jobs. `jobWorker.ts` checks `isShutdownAbort()` (`signal.reason === 'shutdown'`) so interrupted items are never overwritten as `'failed'` (`CANCELLED`). In Web Mode, `scripts/serve-web.mjs` lazy-loads `playwright` on demand (`getPlaywrightChromium()`), tracks open tabs via `POST /api/heartbeat` + `pagehide` `sendBeacon`, returns `503` on `/api/health` and `/api/rpc` while shutting down, calls `server.closeIdleConnections?.()`, and runs a 30s idle monitor (`engine.idleShutdownMinutes`, default `15`, guarded by `scheduler.hasActiveJobs()`, `jobsRepo.countActiveJobs()`, and `playlistSyncMode !== 'auto'`). `scripts/web-watcher.mjs` exits cleanly with code `0` on intentional worker exit (`code === 0 && !signal`).
 
 ---
 
@@ -54,7 +55,9 @@ Evidence-verified architecture, data model, extraction rules, security invariant
 
 ## 5. IPC / Web RPC Surface (`packages/contracts/src/ipc.ts`)
 
-33 channels covering `sources:discover`, `sources:discover-notion`, `jobs:start`, `jobs:pause`, `jobs:resume`, `jobs:cancel`, `jobs:retry-items`, `jobs:skip-items`, `jobs:sync`, `jobs:list`, `jobs:get`, `jobs:delete`, `jobs:clear-finished`, `library:search`, `library:get-transcript`, `settings:*`, `diagnostics:*`, `network:test-proxy`, `auth:acquire-cookies`, `auth:cookie-status`, `engine:*`, `dialog:choose-output-directory`, `shell:reveal-path`, `shell:open-youtube`, `shell:create-desktop-shortcut`.
+34 channels covering `sources:discover`, `sources:discover-notion`, `jobs:start`, `jobs:pause`, `jobs:resume`, `jobs:cancel`, `jobs:retry-items`, `jobs:skip-items`, `jobs:sync`, `jobs:list`, `jobs:get`, `jobs:delete`, `jobs:clear-finished`, `library:search`, `library:get-transcript`, `settings:*`, `diagnostics:*`, `network:test-proxy`, `auth:acquire-cookies`, `auth:cookie-status`, `engine:*`, `dialog:choose-output-directory`, `shell:reveal-path`, `shell:open-youtube`, `shell:create-desktop-shortcut`, `app:shutdown`.
+
+Web Mode HTTP endpoints: `GET /api/health` (`ok`, `pid`, `uptimeSec`, `idleShutdownMinutes`, `activeClients`, `activeJobs`; `503` during shutdown), `POST /api/heartbeat` (`{ clientId, leaving? }`), and `POST /api/rpc` (`503` during shutdown).
 
 ---
 

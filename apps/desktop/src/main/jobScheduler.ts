@@ -177,6 +177,13 @@ export class JobScheduler extends EventEmitter {
     return false;
   }
 
+  hasActiveJobs(): boolean {
+    for (const active of this.activeJobs.values()) {
+      if (!active.isPaused) return true;
+    }
+    return false;
+  }
+
   async startJobExecution(jobId: string): Promise<void> {
     const jobDetail = this.jobsRepo.findJobById(jobId);
     if (!jobDetail) throw new Error(`job_not_found:${jobId}`);
@@ -277,6 +284,37 @@ export class JobScheduler extends EventEmitter {
     logger.warn('SCHEDULER', `Задача ${jobId} отменена пользователем`);
     this.emit('job:cancelled', { jobId });
     return cancelled;
+  }
+
+  shutdownAll(): number {
+    let pausedJobs = 0;
+    const entries = Array.from(this.activeJobs.entries());
+    for (const [jobId, active] of entries) {
+      active.isPaused = true;
+      if (active.cooldownTimer) {
+        clearTimeout(active.cooldownTimer);
+        active.cooldownTimer = null;
+      }
+      this.wakeSleepers(active);
+      active.abortController.abort('shutdown');
+
+      // Restore non-terminal in-flight items back to 'queued' so next launch resumes cleanly
+      const items = this.itemsRepo.getJobItems(jobId);
+      for (const item of items) {
+        if (['running', 'normalizing', 'exporting'].includes(item.status)) {
+          this.itemsRepo.updateItem(item.id, { state: 'queued' });
+        }
+      }
+
+      const latest = this.jobsRepo.findJobById(jobId);
+      if (latest && latest.state === 'running') {
+        const res = this.jobsRepo.updateJobState(jobId, latest.taskRevision, 'paused');
+        if (res.updated) pausedJobs++;
+      }
+    }
+    this.activeJobs.clear();
+    logger.info('SCHEDULER', `Остановка планировщика: безопасно приостановлено задач — ${pausedJobs}`);
+    return pausedJobs;
   }
 
   async waitForJob(jobId: string): Promise<void> {
@@ -604,7 +642,7 @@ export class JobScheduler extends EventEmitter {
         }));
 
         const manifest = generateExportManifest({
-          appVersion: '1.1.0',
+          appVersion: '1.2.0',
           engineLockSha256: jobDetail.spec.engineLockSha256,
           jobId: jobDetail.id,
           jobSpecHash: jobDetail.id,

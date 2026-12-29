@@ -19,11 +19,11 @@
 ## 1. Готовый релиз для Windows (рекомендуется)
 
 1. Скачайте сборку из [последнего релиза](https://github.com/0xAgentive/youtube-subtitle-studio/releases/latest):
-   - `YouTube-Subtitle-Studio-1.1.0-windows-x64-setup.exe` (установщик NSIS)
-   - `YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe` (portable)
+   - `YouTube-Subtitle-Studio-1.2.0-windows-x64-setup.exe` (установщик NSIS)
+   - `YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe` (portable)
 2. Проверьте хэш по `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash ".\YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe" -Algorithm SHA256
+   Get-FileHash ".\YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe" -Algorithm SHA256
    ```
 3. Запустите **Subtitle Studio**, задайте папку сохранения на стартовом экране и при необходимости подключите cookies YouTube в 1 клик.
 
@@ -55,6 +55,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1 -Rest
 ```bash
 npm run shortcut:desktop
 ```
+
+Штатная остановка фонового сервера: кнопка **«Завершить работу»** в интерфейсе, `npm run stop` или `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1 -Stop`. По умолчанию Web-режим также сам завершается через `15` минут при закрытых вкладках, отсутствии активных задач и ручном режиме синхронизации (настраивается `Выкл / 15 / 30 / 60 мин` в **Настройки → Производительность**).
 
 ---
 

@@ -37,7 +37,14 @@ export const IPC_CHANNELS = {
   getCookieStatus: 'auth:cookie-status',
   createDesktopShortcut: 'shell:create-desktop-shortcut',
   cleanupStorage: 'diagnostics:cleanup-storage',
+  shutdownApp: 'app:shutdown',
 } as const;
+
+export interface ShutdownAppResponse {
+  ok: boolean;
+  mode: 'web' | 'desktop';
+  pausedJobs: number;
+}
 
 export interface CleanupStorageResponse {
   removedLogFiles: number;

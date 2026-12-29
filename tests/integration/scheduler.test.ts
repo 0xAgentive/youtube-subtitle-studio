@@ -574,3 +574,93 @@ test('markItemsSkipped preserves error reason and allows partial job to complete
 
   db.close();
 });
+
+test('JobScheduler shutdownAll aborts active work, resets in-flight items to queued, and pauses job', async () => {
+  const db = openDatabase(':memory:');
+  const jobsRepo = new JobsRepository(db);
+  const itemsRepo = new JobItemsRepository(db);
+  const transcriptsRepo = new TranscriptsRepository(db);
+
+  let started = false;
+  let abortedObserved = false;
+  let abortReason: unknown = null;
+  let notifyStart: () => void;
+  const startedPromise = new Promise<void>((resolve) => {
+    notifyStart = resolve;
+  });
+
+  const mockProcessor = async (params: any) => {
+    started = true;
+    notifyStart!();
+    await new Promise<void>((resolve) => {
+      if (params.signal?.aborted) {
+        abortedObserved = true;
+        abortReason = params.signal.reason;
+        resolve();
+        return;
+      }
+      params.signal?.addEventListener('abort', () => {
+        abortedObserved = true;
+        abortReason = params.signal.reason;
+        resolve();
+      }, { once: true });
+    });
+    // Mirror real processJobItem: only non-shutdown aborts mark item failed
+    await new Promise((r) => setTimeout(r, 15));
+    if (params.signal?.aborted && params.signal.reason !== 'shutdown') {
+      itemsRepo.updateItem(params.itemId, { state: 'failed', errorCode: 'CANCELLED' });
+    }
+    return { success: false, error: { code: 'CANCELLED' as const, retryable: false, userMessageKey: 'error.cancelled' } };
+  };
+
+  const scheduler = new JobScheduler(
+    jobsRepo,
+    itemsRepo,
+    transcriptsRepo,
+    { executablePath: 'yt-dlp-dummy', interItemDelayMs: 0 },
+    mockProcessor
+  );
+
+  const spec: JobSpecV1 = {
+    schemaVersion: 1,
+    sourceUrls: ['https://youtube.com/watch?v=sd1'],
+    selectedVideoIds: ['sd1'],
+    selectionOrder: ['sd1'],
+    languagePriority: ['ru'],
+    manualPolicy: 'prefer',
+    automaticPolicy: 'fallback',
+    translationFallback: { enabled: false, targetLanguage: null },
+    formats: ['txt'],
+    combinedOutput: false,
+    includeTimestamps: false,
+    preserveSoundCues: true,
+    outputDirectory: 'C:/Subtitles',
+    concurrency: 1,
+    engineLockSha256: 'pinned',
+  };
+
+  jobsRepo.createJob({ id: 'job-shutdown', spec, sourceUrls: spec.sourceUrls });
+  itemsRepo.insertJobItems([
+    { id: 'sd-item-1', jobId: 'job-shutdown', videoId: 'sd1', sourceUrl: 'https://youtube.com/watch?v=sd1', title: 'SD1', languageRequested: ['ru'] },
+  ]);
+
+  await scheduler.startJobExecution('job-shutdown');
+  await startedPromise;
+  assert.equal(started, true);
+  assert.equal(scheduler.hasActiveJobs(), true);
+
+  const pausedCount = scheduler.shutdownAll();
+  assert.equal(pausedCount, 1);
+  assert.equal(abortedObserved, true);
+  assert.equal(abortReason, 'shutdown');
+  assert.equal(scheduler.hasActiveRunningItems(), false);
+  assert.equal(scheduler.hasActiveJobs(), false);
+
+  // Wait for aborted worker promise to finish settling so we prove it does not overwrite 'queued'
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(jobsRepo.findJobById('job-shutdown')?.state, 'paused');
+  assert.equal(itemsRepo.getJobItems('job-shutdown')[0].status, 'queued');
+  assert.equal(jobsRepo.countActiveJobs(), 0);
+
+  db.close();
+});

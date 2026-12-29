@@ -128,6 +128,11 @@ function startChild() {
       cleanupAndExit(0);
       return;
     }
+    if (code === 0 && !signal) {
+      writeSupervisorEvent('serve-web.mjs exited cleanly (code=0). Stopping watcher.');
+      cleanupAndExit(0);
+      return;
+    }
     const now = Date.now();
     restartTimestamps.push(now);
     while (restartTimestamps.length > 0 && now - restartTimestamps[0] > 60_000) {

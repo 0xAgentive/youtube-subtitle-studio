@@ -45,8 +45,8 @@
 
 | Платформа | Тип | Файл | Примечание |
 |---|---|---|---|
-| **Windows 10/11 x64** | Установщик NSIS | `YouTube-Subtitle-Studio-1.1.0-windows-x64-setup.exe` | Установка для пользователя, ярлыки, сохраняет `%APPDATA%` при удалении |
-| **Windows 10/11 x64** | Portable | `YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe` | Работает без установки; включает проверенные `yt-dlp.exe` и `deno.exe` |
+| **Windows 10/11 x64** | Установщик NSIS | `YouTube-Subtitle-Studio-1.2.0-windows-x64-setup.exe` | Установка для пользователя, ярлыки, сохраняет `%APPDATA%` при удалении |
+| **Windows 10/11 x64** | Portable | `YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe` | Работает без установки; включает проверенные `yt-dlp.exe` и `deno.exe` |
 | **Все платформы** | Контрольные суммы | `SHA256SUMS.txt` | Проверка через `Get-FileHash -Algorithm SHA256` или `sha256sum -c` |
 
 > **Совет:** нужен запуск из исходников в браузере? См. [Быстрый старт (Web-режим)](#-быстрый-старт).
@@ -79,7 +79,7 @@
 - **Global Rate-Limit Gate и Circuit Breaker:** бережная поточность по умолчанию (`1`), паузы `--sleep-requests 1` / `--sleep-subtitles 2`, отменяемые таймеры ожидания (мгновенно просыпаются на паузе), снижение до `1` потока при `429/403` и автопауза при серии ошибок. Лимиты на автопереводе (`tlang=`) не останавливают остальную очередь.
 - **Умная синхронизация плейлистов и Notion:** вкладки каналов (`/videos`, `/streams`, `/shorts`, `/podcasts`) не смешиваются; поддерживаются публичные базы Notion со строгой валидацией 11-символьного ID, фильтр по дате выхода и проверка только новых видео после прошлой выгрузки.
 - **Cookies в 1 клик и прокси:** захват Netscape `cookies.txt` через CDP или браузерный вход (до 2 автопопыток восстановления на задачу), поддержка HTTP и SOCKS5 прокси с тестом задержки.
-- **Независимый запуск Web-режима (Session 1):** `scripts/launch-web.ps1` запускает `web-watcher.mjs` от имени `explorer.exe` вне дерева процессов IDE/терминала и автоматически перехватывает процессы, запущенные из редактора.
+- **Независимый Web-режим (Session 1), штатный выход и экономия памяти:** `scripts/launch-web.ps1` запускает `web-watcher.mjs` от имени `explorer.exe` вне дерева процессов IDE. Встроены кнопки **«Завершить работу»** (в сайдбаре и топбаре с предупреждением об активных задачах), `npm run stop`, настраиваемое **автозавершение при простое** (по умолчанию `15 мин`) и ленивая загрузка Playwright (0 зомби-процессов).
 
 ---
 
@@ -92,8 +92,8 @@
 
 | Настройки — поточность и безопасные обновления | Диагностика — проверка SHA-256 и журнал событий |
 | :---: | :---: |
-| <img src="docs/screenshots/desktop-settings.png" alt="Вкладка Производительность настроек с рекомендацией 1 потока, автопроверкой обновлений, каналом Stable/Nightly и кнопкой обновления yt-dlp по SHA-256" width="415" /> | <img src="docs/screenshots/desktop-diagnostics.png" alt="Экран Диагностика с 5 из 5 зелёных проверок хранилища, yt-dlp, deno, сети и SHA-256 хэшей над очищенной консолью журнала" width="415" /> |
-| **Безопасные значения по умолчанию** — 1 поток, выбор канала Stable/Nightly и обновление `yt-dlp` с откатом. | **5/5 проверяемых компонентов** — версии движков, лимит диска и очищенный от секретов `app.log`. |
+| <img src="docs/screenshots/desktop-settings.png" alt="Вкладка Производительность настроек с рекомендацией 1 потока, автозавершением при простое, автопроверкой обновлений, каналом Stable/Nightly и кнопкой обновления yt-dlp по SHA-256 рядом с кнопкой Quit App в сайдбаре" width="415" /> | <img src="docs/screenshots/desktop-diagnostics.png" alt="Экран Диагностика с 5 из 5 зелёных проверок хранилища, yt-dlp, deno, сети и SHA-256 хэшей над очищенной консолью журнала" width="415" /> |
+| **Безопасные значения, автовыход и обновления** — 1 поток, автозавершение `Выкл / 15 / 30 / 60 мин`, кнопка **«Завершить работу»** и обновление `yt-dlp` с откатом. | **5/5 проверяемых компонентов** — версии движков, лимит диска и очищенный от секретов `app.log`. |
 
 ---
 
@@ -126,7 +126,7 @@ flowchart TD
 ## 🚀 Быстрый старт
 
 ### Вариант A — Готовая сборка Windows x64
-1. Скачайте `YouTube-Subtitle-Studio-1.1.0-windows-x64-setup.exe` или `YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe` из [последнего релиза](https://github.com/0xAgentive/youtube-subtitle-studio/releases/latest).
+1. Скачайте `YouTube-Subtitle-Studio-1.2.0-windows-x64-setup.exe` или `YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe` из [последнего релиза](https://github.com/0xAgentive/youtube-subtitle-studio/releases/latest).
 2. *(Опционально)* Сверьте SHA-256 по `SHA256SUMS.txt`.
 3. Запустите приложение, выберите папку сохранения и при необходимости подключите cookies YouTube в 1 клик.
 
@@ -141,7 +141,7 @@ npm run build
 npm run web
 ```
 
-Откроет `http://127.0.0.1:4173/` под наблюдением `scripts/web-watcher.mjs`. На Windows используйте `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1` (или ярлык на рабочем столе `npm run shortcut:desktop`) для полностью независимого запуска в `Session 1`.
+Откроет `http://127.0.0.1:4173/` под наблюдением `scripts/web-watcher.mjs`. На Windows используйте `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1` (или ярлык на рабочем столе `npm run shortcut:desktop`) для полностью независимого запуска в `Session 1`. Остановить сервер можно кнопкой **«Завершить работу»** в интерфейсе, командой `npm run stop` или автоматически через 15 минут простоя (настраивается в **Настройки → Производительность**).
 
 ### Вариант C — Режим разработки Electron Desktop
 

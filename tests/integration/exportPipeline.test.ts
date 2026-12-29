@@ -189,7 +189,7 @@ test('export pipeline preserves raw files, normalizes UTF-8, builds combined doc
 
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   assert.equal(manifest.schemaVersion, 1);
-  assert.equal(manifest.appVersion, '1.1.0');
+  assert.equal(manifest.appVersion, '1.2.0');
   assert.equal(manifest.engineLockSha256, 'pinned-lock-sha-test');
   assert.equal(manifest.jobId, 'export-job-1');
   assert.equal(manifest.items.length, 2);

@@ -1,6 +1,6 @@
 {
   "name": "youtube-subtitle-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Local-first desktop and web application for discovering, batch-extracting, normalizing, and full-text searching YouTube and Notion subtitles.",
   "license": "MIT",
   "author": "0xAgentive",
@@ -56,6 +56,7 @@
     "verify:privacy": "node scripts/verify-privacy.mjs",
     "serve:web": "node --experimental-strip-types scripts/serve-web.mjs --service=server.js",
     "web": "node scripts/web-watcher.mjs --open",
+    "stop": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1 -Stop",
     "start": "npm run web",
     "shortcut:desktop": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1"
   },

@@ -1,6 +1,7 @@
 param(
     [switch]$NoOpen,
-    [switch]$Restart
+    [switch]$Restart,
+    [switch]$Stop
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -56,18 +57,26 @@ function Stop-SubtitleStudioServer {
     $pidsToKill = New-Object 'System.Collections.Generic.List[int]'
     $seen = New-Object 'System.Collections.Generic.HashSet[int]'
 
-    if (Test-Path $pidFile) {
-        try {
-            $rawPid = (Get-Content -Path $pidFile -Raw -ErrorAction Stop).Trim()
-            $parsedPid = 0
-            if ([int]::TryParse($rawPid, [ref]$parsedPid) -and $parsedPid -gt 0 -and $seen.Add($parsedPid)) {
-                $pidsToKill.Add($parsedPid)
-            }
-        } catch {}
-    }
-
     try {
         $allNode = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue
+        $nodeById = @{}
+        foreach ($p in $allNode) {
+            $nodeById[[int]$p.ProcessId] = $p
+        }
+
+        if (Test-Path $pidFile) {
+            try {
+                $rawPid = (Get-Content -Path $pidFile -Raw -ErrorAction Stop).Trim()
+                $parsedPid = 0
+                if ([int]::TryParse($rawPid, [ref]$parsedPid) -and $parsedPid -gt 0) {
+                    $pidProc = $nodeById[$parsedPid]
+                    if ($pidProc -and $pidProc.CommandLine -match 'web-watcher\.mjs' -and $seen.Add($parsedPid)) {
+                        $pidsToKill.Add($parsedPid)
+                    }
+                }
+            } catch {}
+        }
+
         # Kill watchers first so they do not respawn serve-web.mjs during teardown
         foreach ($p in ($allNode | Where-Object { $_.CommandLine -match 'web-watcher\.mjs' })) {
             $pIdInt = [int]$p.ProcessId
@@ -82,6 +91,7 @@ function Stop-SubtitleStudioServer {
     foreach ($targetPid in $pidsToKill) {
         & taskkill /PID $targetPid /T /F 2>$null | Out-Null
     }
+    Remove-Item -Path $pidFile -Force -ErrorAction SilentlyContinue
 
     $deadline = (Get-Date).AddSeconds(3)
     while ((Get-Date) -lt $deadline) {
@@ -126,6 +136,18 @@ function Start-IndependentWatcher {
     if (-not $launchedViaExplorer) {
         Start-Process -FilePath $NodeExe -ArgumentList "`"$WatcherScript`"" -WorkingDirectory $WorkingDir -WindowStyle Hidden
     }
+}
+
+if ($Stop) {
+    Stop-SubtitleStudioServer
+    $remaining = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match 'web-watcher\.mjs|serve-web\.mjs' }
+    if ($remaining -or (Get-HealthResponse)) {
+        Write-Error "Failed to stop Subtitle Studio server cleanly."
+        exit 1
+    }
+    Write-Output "Subtitle Studio stopped cleanly."
+    exit 0
 }
 
 $health = Get-HealthResponse

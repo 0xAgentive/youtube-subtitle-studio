@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog } from 'electron';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { existsSync, appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { getAppPaths, getEffectiveCookiesFile, getEffectiveProxy } from './paths.ts';
 import { resolveEffectiveYtDlp } from '@subtitle-studio/ytdlp';
 import { logger, cleanupOrphanedTempDirs } from '@subtitle-studio/core';
@@ -33,6 +32,8 @@ import { JobScheduler } from './jobScheduler.ts';
 import { reconcileOnStartup } from './reconciler.ts';
 
 let mainWindow: BrowserWindow | null = null;
+let activeScheduler: JobScheduler | null = null;
+let activeDb: ReturnType<typeof openDatabase> | null = null;
 
 async function createWindow(): Promise<BrowserWindow> {
   logStartup(`1. createWindow started. userData: ${app.getPath('userData')}`);
@@ -40,6 +41,7 @@ async function createWindow(): Promise<BrowserWindow> {
   logger.init(paths.logsDir);
   logStartup('2. getAppPaths ok');
   const db = openDatabase(paths.databasePath);
+  activeDb = db;
   logStartup('3. openDatabase ok');
 
   const jobsRepo = new JobsRepository(db);
@@ -69,6 +71,7 @@ async function createWindow(): Promise<BrowserWindow> {
     proxyUrl: getEffectiveProxy(initialSettings.network.proxyUrl),
     defaultConcurrency: initialSettings.engine.concurrency || 1,
   });
+  activeScheduler = scheduler;
 
   const preloadPath = [
     join(__dirname, '../preload/index.cjs'),
@@ -174,6 +177,20 @@ app.whenReady().then(async () => {
       }
     }
   });
+});
+
+app.on('before-quit', () => {
+  try {
+    activeScheduler?.shutdownAll();
+  } catch (err) {
+    console.warn('before-quit scheduler shutdown warning:', err);
+  }
+  try {
+    activeDb?.close();
+    activeDb = null;
+  } catch (err) {
+    console.warn('before-quit db close warning:', err);
+  }
 });
 
 app.on('window-all-closed', () => {

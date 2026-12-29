@@ -24,8 +24,7 @@ import {
 } from '@subtitle-studio/ytdlp';
 import type { JobSpecV1 } from '@subtitle-studio/contracts';
 import { redactSensitiveText } from '@subtitle-studio/contracts';
-import type { JobItemsRepository } from '@subtitle-studio/persistence';
-import type { TranscriptsRepository } from '@subtitle-studio/persistence';
+import type { JobItemsRepository, TranscriptsRepository } from '@subtitle-studio/persistence';
 
 function formatErrorDetailRedacted(userMessageKey: string, combinedOutput: string): string {
   const lines = combinedOutput
@@ -325,11 +324,22 @@ export async function processJobItem(
 
   const baseName = safeFilename(title || videoId);
 
+  const isShutdownAbort = () => Boolean(params.signal?.aborted && params.signal.reason === 'shutdown');
+
   const failItem = async (
     classified: ClassifiedError,
     detailRaw: string,
     rateLimitScope?: 'global' | 'translation'
   ): Promise<ProcessItemResult> => {
+    if (isShutdownAbort()) {
+      logger.info('WORKER', `Выгрузка [${videoId}] прервана при завершении работы — элемент остаётся в очереди.`);
+      await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
+      return {
+        success: false,
+        error: { code: 'CANCELLED', retryable: false, userMessageKey: 'error.cancelled' },
+        errorMessage: 'shutdown',
+      };
+    }
     const detail = formatErrorDetailRedacted(classified.userMessageKey, detailRaw);
     logger.warn('WORKER', `Сбой выгрузки [${videoId}] (${classified.code}): ${detail}`);
     itemsRepo.updateItem(itemId, {
@@ -495,11 +505,13 @@ export async function processJobItem(
   });
 
   if (params.signal?.aborted) {
-    itemsRepo.updateItem(itemId, {
-      state: 'failed',
-      errorCode: 'CANCELLED',
-      errorMessageRedacted: 'Extraction cancelled by user',
-    });
+    if (!isShutdownAbort()) {
+      itemsRepo.updateItem(itemId, {
+        state: 'failed',
+        errorCode: 'CANCELLED',
+        errorMessageRedacted: 'Extraction cancelled by user',
+      });
+    }
     await rm(tempJobDir, { recursive: true, force: true }).catch(() => {});
     return {
       success: false,

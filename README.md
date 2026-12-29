@@ -45,8 +45,8 @@ Download prebuilt Windows x64 binaries from the [latest GitHub Release](https://
 
 | Platform | Package | Artifact | Notes |
 |---|---|---|---|
-| **Windows 10/11 x64** | NSIS Installer | `YouTube-Subtitle-Studio-1.1.0-windows-x64-setup.exe` | Per-user install, Desktop & Start Menu shortcuts, preserves `%APPDATA%` on uninstall |
-| **Windows 10/11 x64** | Portable Executable | `YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe` | Zero installation; bundles verified `yt-dlp.exe` and `deno.exe` |
+| **Windows 10/11 x64** | NSIS Installer | `YouTube-Subtitle-Studio-1.2.0-windows-x64-setup.exe` | Per-user install, Desktop & Start Menu shortcuts, preserves `%APPDATA%` on uninstall |
+| **Windows 10/11 x64** | Portable Executable | `YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe` | Zero installation; bundles verified `yt-dlp.exe` and `deno.exe` |
 | **All platforms** | Checksums | `SHA256SUMS.txt` | Verify with `Get-FileHash -Algorithm SHA256` or `sha256sum -c` |
 
 > **Tip:** Prefer running from source in a browser? See [Quick Start (Web Mode)](#-quick-start).
@@ -79,7 +79,7 @@ Download prebuilt Windows x64 binaries from the [latest GitHub Release](https://
 - **Global Rate-Limit Gate & Circuit Breaker:** Polite default concurrency (`1` thread) with `--sleep-requests 1` and `--sleep-subtitles 2`, cancellable cooldown timers that wake immediately on Pause, adaptive step-down to `1` thread on `429/403`, and automatic job pause after consecutive rate limits. Translation-scoped `429` errors never pause the rest of the queue.
 - **Smart Playlist & Notion Sync:** Preserves YouTube channel tabs (`/videos`, `/streams`, `/shorts`, `/podcasts`) separately, supports public Notion databases with strict 11-character YouTube ID validation, filters by release date (`7d`, `30d`, `90d`, `1y`, custom range), and checks only for newly uploaded videos since the cutoff date.
 - **1-Click Cookies & Proxy Support:** Captures Netscape `cookies.txt` via CDP (or interactive sign-in) with up to 2 bounded auto-recovery attempts per job. Supports HTTP and SOCKS5 proxies with latency testing.
-- **Independent Session-1 Web Mode & Windows Hygiene:** `scripts/launch-web.ps1` launches `web-watcher.mjs` out-of-process under `explorer.exe` (interactive Session 1), auto-reclaiming IDE-hosted processes so the local Web UI stays alive across editor restarts. Logs rotate at `512 KB` (`3 MB` budget, `7d` TTL, `24h` orphan `.temp/` cleanup).
+- **Independent Session-1 Web Mode, Graceful Quit & RAM Hygiene:** `scripts/launch-web.ps1` launches `web-watcher.mjs` out-of-process under `explorer.exe` (interactive Session 1) so the local Web UI survives IDE restarts. Built-in **Quit App** controls (sidebar footer & topbar power button with active-job warning), `npm run stop`, configurable **idle auto-shutdown** (default `15 min`), and lazy-loaded Playwright stop every background process cleanly with zero zombies. Logs rotate at `512 KB` (`3 MB` budget, `7d` TTL, `24h` orphan `.temp/` cleanup).
 
 ---
 
@@ -92,8 +92,8 @@ Download prebuilt Windows x64 binaries from the [latest GitHub Release](https://
 
 | Settings — Conservative Concurrency & Engine Updates | Diagnostics — SHA-256 Lock & Redacted Event Log |
 | :---: | :---: |
-| <img src="docs/screenshots/desktop-settings.png" alt="Settings Performance tab displaying default 1-thread concurrency recommendation, auto-update toggle, Stable/Nightly channel, and SHA-256 engine upgrade button" width="415" /> | <img src="docs/screenshots/desktop-diagnostics.png" alt="Diagnostics screen showing 5 of 5 green health checks for storage, yt-dlp, deno, network, and binary SHA-256 lock above a redacted log console" width="415" /> |
-| **Anti-429 defaults & safe updates** — 1-thread default with SHA-256 verified `yt-dlp` upgrades and rollback. | **5/5 verifiable health checks** — inspect engine versions, disk budget, and sanitized `app.log` entries locally. |
+| <img src="docs/screenshots/desktop-settings.png" alt="Settings Performance tab displaying default 1-thread concurrency recommendation, idle auto-shutdown segmented control, auto-update toggle, Stable/Nightly channel, and SHA-256 engine upgrade button alongside the sidebar Quit App button" width="415" /> | <img src="docs/screenshots/desktop-diagnostics.png" alt="Diagnostics screen showing 5 of 5 green health checks for storage, yt-dlp, deno, network, and binary SHA-256 lock above a redacted log console" width="415" /> |
+| **Anti-429 defaults, idle shutdown & safe updates** — 1-thread default, `Off / 15 / 30 / 60 min` idle auto-shutdown, **Quit App**, and SHA-256 verified `yt-dlp` upgrades. | **5/5 verifiable health checks** — inspect engine versions, disk budget, and sanitized `app.log` entries locally. |
 
 ---
 
@@ -126,7 +126,7 @@ flowchart TD
 ## 🚀 Quick Start
 
 ### Option A — Prebuilt Windows x64 App (Fastest)
-1. Download `YouTube-Subtitle-Studio-1.1.0-windows-x64-setup.exe` or `YouTube-Subtitle-Studio-1.1.0-windows-x64-portable.exe` from [Latest Release](https://github.com/0xAgentive/youtube-subtitle-studio/releases/latest).
+1. Download `YouTube-Subtitle-Studio-1.2.0-windows-x64-setup.exe` or `YouTube-Subtitle-Studio-1.2.0-windows-x64-portable.exe` from [Latest Release](https://github.com/0xAgentive/youtube-subtitle-studio/releases/latest).
 2. *(Optional)* Verify SHA-256 against `SHA256SUMS.txt`.
 3. Run the app, pick your export folder in the Welcome screen, and optionally connect YouTube cookies in 1 click.
 
@@ -141,7 +141,7 @@ npm run build
 npm run web
 ```
 
-Opens `http://127.0.0.1:4173/` under `scripts/web-watcher.mjs`. On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1` (or create a Desktop shortcut via `npm run shortcut:desktop`) for an independent Session-1 background launch.
+Opens `http://127.0.0.1:4173/` under `scripts/web-watcher.mjs`. On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-web.ps1` (or create a Desktop shortcut via `npm run shortcut:desktop`) for an independent Session-1 background launch. Stop anytime via the in-app **Quit App** button, `npm run stop`, or automatically after 15 minutes of idle time (configurable in **Settings → Performance**).
 
 ### Option C — Electron Desktop Dev Mode
 

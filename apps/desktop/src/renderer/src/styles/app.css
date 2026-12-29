@@ -64,6 +64,7 @@ a:focus-visible {
   flex-direction: column;
   padding: 20px 14px 16px;
   min-width: 0;
+  overflow-y: auto;
 }
 
 .brand {
@@ -420,6 +421,94 @@ a:focus-visible {
   color: #9CA3AF;
   font-size: 10.5px;
   margin-top: 1px;
+}
+
+/* Quit Controls & Clean Stopped Screen */
+.quit-sidebar-button {
+  margin-top: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: transparent;
+  color: #9CA3AF;
+  font-size: 12px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.quit-sidebar-button:hover {
+  background: rgba(242, 139, 130, 0.12);
+  border-color: rgba(242, 139, 130, 0.38);
+  color: #F28B82;
+}
+.icon-button.quit-icon-button:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.modal-window.quit-modal {
+  max-width: 460px;
+}
+.quit-modal-body p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+.stopped-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg-canvas);
+}
+.stopped-card {
+  width: 100%;
+  max-width: 460px;
+  text-align: center;
+  padding: 36px 32px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-specular), var(--shadow);
+}
+.stopped-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 18px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-muted);
+}
+.stopped-card h1 {
+  font-size: 22px;
+  margin: 0 0 10px;
+  color: var(--ink-primary);
+}
+.stopped-card p {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+.stopped-card small {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.stopped-actions {
+  margin-top: 22px;
+  display: flex;
+  justify-content: center;
 }
 
 /* Workspace & Sticky Glass Topbar */
@@ -1048,6 +1137,7 @@ html[data-theme="light"] .setting-icon.language { color: #1D4ED8; }
 
 .segmented {
   display: inline-flex;
+  flex-shrink: 0;
   padding: 3px;
   background: var(--bg-void);
   border: 1px solid var(--line);
@@ -1065,6 +1155,7 @@ html[data-theme="light"] .setting-icon.language { color: #1D4ED8; }
   cursor: pointer;
   font-size: 12px;
   font-weight: 550;
+  white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 

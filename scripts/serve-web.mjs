@@ -4,7 +4,11 @@ import { existsSync, mkdirSync, statSync, rmSync } from 'node:fs';
 import { spawn, execFile, exec } from 'node:child_process';
 import { join, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+
+async function getPlaywrightChromium() {
+  const pw = await import('playwright');
+  return pw.chromium;
+}
 
 let activeCookieContext = null; // Guard against concurrent acquireYouTubeCookies calls
 let activeFolderPickPromise = null; // Guard against concurrent chooseOutputDirectory calls
@@ -216,6 +220,13 @@ try {
 } catch {}
 
 async function trySilentCdpCookieRefresh() {
+  let chromium;
+  try {
+    chromium = await getPlaywrightChromium();
+  } catch (err) {
+    logger.warn('AUTH', `Playwright недоступен для тихого обновления cookies: ${err?.message || String(err)}`);
+    return { success: false };
+  }
   for (const port of [9225, 9222]) {
     let testBrowser = null;
     try {
@@ -301,6 +312,7 @@ const WEB_BRIDGE_SCRIPT = `
     return data.result;
   }
 
+  window.__subtitleStudioWebMode = true;
   window.subtitleStudio = {
     discoverSources: (req) => callRpc('discoverSources', req),
     startJob: (req) => callRpc('startJob', req),
@@ -335,6 +347,7 @@ const WEB_BRIDGE_SCRIPT = `
     getCookieStatus: () => callRpc('getCookieStatus', {}),
     createDesktopShortcut: () => callRpc('createDesktopShortcut', {}),
     cleanupStorage: () => callRpc('cleanupStorage', {}),
+    shutdownApp: () => callRpc('shutdownApp', {}),
   };
   console.log('[SubtitleStudio] WebBridge active and connected to local API');
 })();
@@ -830,7 +843,7 @@ async function handleRpc(action, payload) {
       return {
         generatedAt: new Date().toISOString(),
         versions: {
-          appVersion: '1.1.0 (Web Mode)',
+          appVersion: '1.2.0 (Web Mode)',
           electronVersion: 'Web Runtime (Node ' + process.version + ')',
           chromiumVersion: 'Browser Client',
           nodeVersion: process.version,
@@ -994,6 +1007,7 @@ async function handleRpc(action, payload) {
     }
 
     case 'acquireYouTubeCookies': {
+      const chromium = await getPlaywrightChromium();
       // Step 0: Check if Edge/Chrome CDP is already open on standard ports (e.g. 9225 or 9222)
       for (const port of [9225, 9222]) {
         let testBrowser = null;
@@ -1323,10 +1337,66 @@ async function handleRpc(action, payload) {
       };
     }
 
+    case 'shutdownApp': {
+      const pausedJobs = performGracefulShutdown('user_request');
+      return { ok: true, mode: 'web', pausedJobs };
+    }
+
     default:
       throw new Error('unknown_action:' + action);
   }
 }
+
+let isShuttingDown = false;
+let lastActivityAt = Date.now();
+const activeClients = new Map(); // clientId -> lastSeenMs
+const CLIENT_TTL_MS = 90_000;
+
+function pruneStaleClients(now = Date.now()) {
+  for (const [cid, ts] of activeClients.entries()) {
+    if (now - ts > CLIENT_TTL_MS) {
+      activeClients.delete(cid);
+    }
+  }
+}
+
+function performGracefulShutdown(reason = 'user_request') {
+  if (isShuttingDown) return 0;
+  isShuttingDown = true;
+  let pausedJobs = 0;
+  try {
+    pausedJobs = scheduler.shutdownAll();
+  } catch (err) {
+    logger.warn('SYSTEM', `Ошибка при остановке планировщика: ${err?.message || String(err)}`);
+  }
+  try {
+    logger.info('SYSTEM', `Завершение работы веб-сервера (${reason}), приостановлено задач: ${pausedJobs}`);
+  } catch (err) {
+    console.warn('[WebDevServer] shutdown log error:', err?.message || String(err));
+  }
+  const forceExit = (code = 0) => {
+    try {
+      db.close();
+    } catch (err) {
+      console.warn('[WebDevServer] db.close error:', err?.message || String(err));
+    }
+    process.exit(code);
+  };
+  setTimeout(() => {
+    try {
+      server.closeIdleConnections?.();
+      server.close(() => forceExit(0));
+    } catch (err) {
+      console.warn('[WebDevServer] server.close error:', err?.message || String(err));
+      forceExit(0);
+    }
+    setTimeout(() => forceExit(0), 500).unref();
+  }, 150).unref();
+  return pausedJobs;
+}
+
+process.on('SIGINT', () => performGracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => performGracefulShutdown('SIGTERM'));
 
 const server = http.createServer(async (req, res) => {
   // Enable CORS
@@ -1344,8 +1414,50 @@ const server = http.createServer(async (req, res) => {
 
   // Health check endpoint for supervisor & UI reconnect probe
   if (req.method === 'GET' && url.pathname === '/api/health') {
+    if (isShuttingDown) {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, shuttingDown: true }));
+      return;
+    }
+    pruneStaleClients();
+    const s = settingsRepo.getSettings();
+    const idleShutdownMinutes = typeof s.engine?.idleShutdownMinutes === 'number' ? s.engine.idleShutdownMinutes : 15;
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, pid: process.pid, uptimeSec: Math.round(process.uptime()) }));
+    res.end(JSON.stringify({
+      ok: true,
+      pid: process.pid,
+      uptimeSec: Math.round(process.uptime()),
+      idleShutdownMinutes,
+      activeClients: activeClients.size,
+      activeJobs: jobsRepo.countActiveJobs(),
+    }));
+    return;
+  }
+
+  // Heartbeat endpoint for idle auto-shutdown tracking
+  if (req.method === 'POST' && url.pathname === '/api/heartbeat') {
+    let hbBody = '';
+    req.on('data', (chunk) => { hbBody += chunk; });
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(hbBody || '{}');
+        const cid = typeof parsed?.clientId === 'string' && parsed.clientId.length > 0
+          ? parsed.clientId.slice(0, 64)
+          : null;
+        if (cid) {
+          if (parsed.leaving) {
+            activeClients.delete(cid);
+          } else {
+            activeClients.set(cid, Date.now());
+            lastActivityAt = Date.now();
+          }
+        }
+      } catch {
+        // Ignore malformed heartbeat payload
+      }
+      res.writeHead(204);
+      res.end();
+    });
     return;
   }
 
@@ -1358,6 +1470,12 @@ const server = http.createServer(async (req, res) => {
 
   // Handle API RPC
   if (req.method === 'POST' && url.pathname === '/api/rpc') {
+    if (isShuttingDown) {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'server_shutting_down' }));
+      return;
+    }
+    lastActivityAt = Date.now();
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', async () => {
@@ -1379,6 +1497,7 @@ const server = http.createServer(async (req, res) => {
   let pathname = decodeURIComponent(url.pathname);
   if (pathname === '/' || !pathname) {
     pathname = '/index.html';
+    lastActivityAt = Date.now();
   }
 
   let filePath = join(distDir, pathname.replace(/^\/+/u, ''));
@@ -1582,4 +1701,21 @@ server.listen(PORT, '127.0.0.1', () => {
       runAutoPlaylistSyncPass().catch(() => {});
     }
   }, 15 * 60 * 1000).unref();
+
+  // Idle auto-shutdown monitor: stops server + watcher when no tabs, jobs, or auto-sync are active
+  setInterval(() => {
+    if (isShuttingDown) return;
+    const now = Date.now();
+    pruneStaleClients(now);
+    const cur = settingsRepo.getSettings();
+    const idleMin = typeof cur.engine?.idleShutdownMinutes === 'number' ? cur.engine.idleShutdownMinutes : 15;
+    if (idleMin <= 0) return;
+    if (cur.engine?.playlistSyncMode === 'auto') return;
+    if (activeClients.size > 0) return;
+    if (scheduler.hasActiveJobs()) return;
+    if (jobsRepo.countActiveJobs() > 0) return;
+    if (now - lastActivityAt >= idleMin * 60 * 1000) {
+      performGracefulShutdown(`idle_${idleMin}m`);
+    }
+  }, 30_000).unref();
 });
